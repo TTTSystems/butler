@@ -1,0 +1,18 @@
+/* Butler-Demo */
+.demo-load{min-height:80vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:30px;font-family:Inter,system-ui,sans-serif;color:var(--brand,#0B3B6F)}
+.demo-load p{font:600 1.3em/1.3 'Space Grotesk',system-ui,sans-serif;margin:0}
+.demo-load small{color:#5b6b7c;max-width:340px}
+.demo-bar-anim{width:220px;height:8px;border-radius:8px;background:#e3e9f1;overflow:hidden}
+.demo-bar-anim i{display:block;height:100%;width:40%;border-radius:8px;background:#FFB400;animation:demoslide 1.2s ease-in-out infinite}
+@keyframes demoslide{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
+.demo-ribbon{position:fixed;left:10px;bottom:calc(84px + env(safe-area-inset-bottom));z-index:2147483000;display:flex;gap:8px;align-items:center;background:#0B3B6F;color:#fff;border-radius:999px;padding:5px 6px 5px 12px;font:600 13px/1.2 Inter,system-ui,sans-serif;box-shadow:0 6px 20px rgba(11,59,111,.25);white-space:nowrap}
+.demo-ribbon button{border:0;border-radius:999px;background:#FFB400;color:#1d2b3a;font:700 13px/1 Inter,system-ui,sans-serif;padding:8px 12px;cursor:pointer}
+.demo-pick{max-width:640px;margin:0 auto;padding:22px 16px 40px}
+.demo-pick h1{text-align:center}
+.demo-roles{display:grid;gap:12px;margin-top:18px}
+.demo-role{display:flex;gap:14px;align-items:center;text-align:left;width:100%;border:2px solid var(--line,#e3e9f1);background:#fff;border-radius:18px;padding:14px 16px;cursor:pointer;font:inherit;color:inherit}
+.demo-role:hover,.demo-role:focus-visible{border-color:var(--brand,#0B3B6F)}
+.demo-role .em{font-size:34px;line-height:1;flex:none;width:46px;text-align:center}
+.demo-role b{display:block;font-size:1.1em}
+.demo-role span{color:#5b6b7c;font-size:.95em}
+.demo-note{text-align:center;color:#5b6b7c;margin-top:18px;font-size:.95em}
