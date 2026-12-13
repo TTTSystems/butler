@@ -32,7 +32,7 @@
       import(PGLITE + 'index.js'), import(PGLITE + 'contrib/pgcrypto.js'),
       fetch('db.sql', { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error('db.sql fehlt'); return r.text(); })
     ]);
-    db = new PGlite({ extensions: { pgcrypto } });
+    db = new PGlite({ extensions: { pgcrypto }, parsers: { 1082: v => v } }); // Datum wie PostgREST als Text
     await db.waitReady;
     await db.exec(sqlText);
   } catch (e) {
