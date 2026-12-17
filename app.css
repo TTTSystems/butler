@@ -6,12 +6,13 @@
 --tint:light-dark(#DCE8F5,#16304F);--sig:light-dark(#00A8C8,#22C3E0);--ok:light-dark(#1F7A4D,#4CC38A);
 --okbg:light-dark(#E3F3EA,#123222);--warn:light-dark(#9A5B00,#F0A43A);--warnbg:light-dark(#FFF3DC,#33270F);
 --red:light-dark(#B3261E,#F2867E);--redbg:light-dark(#FBEBEA,#3A1715);--artbg:light-dark(#EEF3F8,#1A2C45);--gold:#FFB400;
+--hf:"Space Grotesk","Segoe UI",Arial,sans-serif;--bf:Inter,"Segoe UI",Arial,sans-serif;
 --r:16px;--shadow:0 1px 2px rgb(0 0 0/.06),0 4px 14px rgb(11 59 111/.08)}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0}
-body{background:var(--bg);color:var(--ink);font:17px/1.5 Inter,"Segoe UI",Arial,sans-serif;-webkit-text-size-adjust:100%;overflow-x:clip}
+body{background:var(--bg);color:var(--ink);font:17px/1.5 var(--bf);-webkit-text-size-adjust:100%;overflow-x:clip}
 body.big{font-size:20px}
-h1,h2,h3{font-family:"Space Grotesk","Segoe UI",Arial,sans-serif;letter-spacing:-.02em;line-height:1.15;margin:0}
+h1,h2,h3{font-family:var(--hf);letter-spacing:-.02em;line-height:1.15;margin:0}
 h1{font-size:1.75em}h2{font-size:1.3em}h3{font-size:1.08em}
 p{margin:.4em 0}
 button,select,input,textarea{font:inherit;color:inherit}
@@ -29,7 +30,7 @@ svg{display:block}
 .top{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top)}
 .top .in{max-width:1180px;margin:0 auto;display:flex;align-items:center;gap:12px;padding:10px max(16px,env(safe-area-inset-left))}
 .top .logo{width:40px;height:40px;flex:none}
-.top b{font-family:"Space Grotesk",sans-serif;font-size:20px}
+.top b{font-family:var(--hf);font-size:20px}
 .top .sp{flex:1}
 
 /* Knöpfe */
@@ -76,7 +77,7 @@ textarea.in-f{min-height:110px;resize:vertical}
 .tile{border:1.5px solid var(--line);background:var(--card);border-radius:20px;padding:20px;text-align:left;display:flex;flex-direction:column;gap:12px;min-height:150px;box-shadow:var(--shadow)}
 .tile .ic{width:56px;height:56px;border-radius:16px;background:var(--tint);color:var(--brand);display:grid;place-items:center}
 .tile .ic svg{width:32px;height:32px}
-.tile b{font-family:"Space Grotesk",sans-serif;font-size:1.2em;line-height:1.15}
+.tile b{font-family:var(--hf);font-size:1.2em;line-height:1.15}
 .tile span{color:var(--muted);font-size:.85em}
 a.tile{color:var(--ink);text-decoration:none}
 .tile.main{background:var(--deep);color:#fff;border-color:var(--deep)}
@@ -136,7 +137,7 @@ a.tile{color:var(--ink);text-decoration:none}
 
 /* Punkte */
 .score{background:linear-gradient(135deg,var(--deep),var(--brand));color:#fff;border-radius:20px;padding:18px;display:flex;gap:16px;align-items:center}
-.score .num{font-family:"Space Grotesk",sans-serif;font-size:40px;font-weight:700;line-height:1}
+.score .num{font-family:var(--hf);font-size:40px;font-weight:700;line-height:1}
 .score .lvl{height:10px;border-radius:99px;background:rgb(255 255 255/.2);overflow:hidden;margin-top:8px}
 .score .lvl i{display:block;height:100%;background:var(--gold);border-radius:99px}
 .rank{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
@@ -161,7 +162,7 @@ dialog .df{padding:14px 22px 22px;display:flex;gap:10px;justify-content:flex-end
 .empty .fig{width:90px;height:90px;margin:0 auto 10px}
 .center{max-width:440px;margin:6vh auto 0}
 .who{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
-.who button{border:1.5px solid var(--line);background:var(--card);border-radius:22px;padding:26px;font-family:"Space Grotesk",sans-serif;font-size:28px;font-weight:700;box-shadow:var(--shadow)}
+.who button{border:1.5px solid var(--line);background:var(--card);border-radius:22px;padding:26px;font-family:var(--hf);font-size:28px;font-weight:700;box-shadow:var(--shadow)}
 table.t{width:100%;border-collapse:collapse}
 table.t td,table.t th{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:middle}
 .code{font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all;background:var(--alt);padding:10px;border-radius:10px}
@@ -190,7 +191,7 @@ table.t td,table.t th{text-align:left;padding:8px;border-bottom:1px solid var(--
 /* Version 2: Notfall, Medikamente, Termine */
 .sos{display:flex;align-items:center;gap:16px;width:100%;margin:0 0 16px;padding:16px 20px;border:0;border-radius:20px;background:#C62828;color:#fff;text-align:left;text-decoration:none;box-shadow:0 4px 16px rgb(198 40 40/.3)}
 .sos svg{width:40px;height:40px;flex:none}
-.sos b{display:block;font-family:"Space Grotesk",sans-serif;font-size:1.35em;line-height:1.1}
+.sos b{display:block;font-family:var(--hf);font-size:1.35em;line-height:1.1}
 .sos small{display:block;color:rgb(255 255 255/.9);font-size:.85em}
 .sos:active{transform:scale(.99)}
 .sosbox{text-align:center;background:var(--redbg);border-color:transparent;padding:28px 20px}
@@ -206,7 +207,7 @@ table.t td,table.t th{text-align:left;padding:8px;border-bottom:1px solid var(--
 .medcard h2{display:flex;align-items:center;gap:8px}
 .medcard h2 svg{width:26px;height:26px;color:var(--brand)}
 .med{display:flex;align-items:center;gap:14px;width:100%;padding:12px 14px;border:1.5px solid var(--line);border-radius:14px;background:var(--card);text-align:left}
-.med .t{font-family:"Space Grotesk",sans-serif;font-weight:700;font-size:1.1em;min-width:3.2em}
+.med .t{font-family:var(--hf);font-weight:700;font-size:1.1em;min-width:3.2em}
 .med small{color:var(--muted)}
 .med .st{display:flex;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;background:var(--brand);color:var(--onb);font-weight:600;white-space:nowrap}
 .med .st svg{width:18px;height:18px}
@@ -221,7 +222,7 @@ table.t td,table.t th{text-align:left;padding:8px;border-bottom:1px solid var(--
 /* Version 4 */
 .checkin{display:flex;align-items:center;gap:16px;width:100%;margin:0 0 16px;padding:16px 20px;border:0;border-radius:20px;background:var(--ok);color:#fff;text-align:left;box-shadow:0 4px 16px rgb(31 122 77/.25)}
 .checkin svg{width:38px;height:38px;flex:none}
-.checkin b{display:block;font-family:"Space Grotesk",sans-serif;font-size:1.3em;line-height:1.1}
+.checkin b{display:block;font-family:var(--hf);font-size:1.3em;line-height:1.1}
 .checkin small{display:block;color:rgb(255 255 255/.9);font-size:.85em}
 .okline{display:flex;gap:10px;align-items:center;margin-bottom:16px;background:var(--okbg);border-color:transparent;color:var(--ok);font-weight:600}
 .okline svg{width:24px;height:24px;flex:none}
@@ -235,7 +236,7 @@ table.t td,table.t th{text-align:left;padding:8px;border-bottom:1px solid var(--
 @media(min-width:700px){.infos{grid-template-columns:2fr 1fr}}
 .wxnow{display:flex;gap:16px;align-items:center}
 .wxe{font-size:52px;line-height:1}
-.wxt{font-family:"Space Grotesk",sans-serif;font-size:2.2em;line-height:1}
+.wxt{font-family:var(--hf);font-size:2.2em;line-height:1}
 .wxtip{font-weight:600;color:var(--warn);margin:10px 0 0}
 .wxdays{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;color:var(--muted);font-size:.9em}
 .wastecard{display:flex;gap:14px;align-items:center;color:inherit;text-decoration:none}
@@ -287,7 +288,7 @@ table.t td,table.t th{text-align:left;padding:8px;border-bottom:1px solid var(--
 .iconpick .chip svg{width:22px;height:22px}
 .stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 .stat{display:flex;flex-direction:column;gap:2px}
-.stat b{font-family:"Space Grotesk",sans-serif;font-size:1.8em;line-height:1.1}
+.stat b{font-family:var(--hf);font-size:1.8em;line-height:1.1}
 .bars{display:grid;gap:8px;margin-top:10px}
 .barrow{display:grid;grid-template-columns:minmax(90px,160px) 1fr auto;gap:10px;align-items:center}
 .barrow i{display:block;height:14px;border-radius:99px;background:var(--sig);min-width:4px}
@@ -316,7 +317,7 @@ dialog .req .newdot{position:static;flex:none}
 .cm.fresh{box-shadow:inset 4px 0 0 #E5322D}
 .stampline{color:var(--muted);font-size:.78em;margin-top:6px;line-height:1.35}
 /* Personenbild */
-.ava{display:inline-grid;place-items:center;border-radius:50%;background:var(--tint);color:var(--brand);font-weight:700;overflow:hidden;flex:none;font-family:"Space Grotesk",sans-serif}
+.ava{display:inline-grid;place-items:center;border-radius:50%;background:var(--tint);color:var(--brand);font-weight:700;overflow:hidden;flex:none;font-family:var(--hf)}
 .ava img{width:100%;height:100%;object-fit:cover}
 .thanks .ava{margin:0 auto 10px;box-shadow:0 0 0 4px var(--gold)}
 .btn.big{min-height:60px;font-size:1.1em;padding:14px 22px}
@@ -339,7 +340,7 @@ dialog .req .newdot{position:static;flex:none}
 /* Startbildschirm */
 .splash{position:fixed;inset:0;z-index:100;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;transition:opacity .4s}
 .splash .fig{width:150px;height:150px;display:block;animation:pop .6s ease-out}
-.splash b{font-family:"Space Grotesk",sans-serif;font-size:34px;color:var(--brand)}
+.splash b{font-family:var(--hf);font-size:34px;color:var(--brand)}
 .splash small{color:var(--muted);position:absolute;bottom:calc(28px + env(safe-area-inset-bottom))}
 .splash.out{opacity:0}
 @keyframes pop{from{transform:scale(.7);opacity:0}to{transform:none;opacity:1}}
@@ -465,11 +466,11 @@ dialog.zoomd::backdrop{background:rgb(7 20 40/.7)}
 .invp{display:flex;gap:12px;align-items:center;padding:6px 0}
 .chips.themes .chip span{font-size:1.25em}
 /* Meine Termine */
-.mytermin .tbig{font-family:"Space Grotesk",sans-serif;font-size:1.7em;font-weight:700;color:var(--brand);min-width:3.2em}
+.mytermin .tbig{font-family:var(--hf);font-size:1.7em;font-weight:700;color:var(--brand);min-width:3.2em}
 /* Radio */
 .radiogrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
 .station{border:2px solid var(--line);background:var(--card);border-radius:20px;padding:18px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;box-shadow:var(--shadow);min-height:180px}
-.station b{font-family:"Space Grotesk",sans-serif;font-size:1.25em}
+.station b{font-family:var(--hf);font-size:1.25em}
 .station small{color:var(--muted);display:flex;gap:6px;align-items:center}
 .station.on{border-color:var(--ok);background:var(--okbg)}
 .sic{width:84px;height:84px;border-radius:20px;background:var(--tint);color:var(--brand);display:grid;place-items:center;overflow:hidden;flex:none}
@@ -502,7 +503,7 @@ body.big #radiobar{bottom:calc(16px + env(safe-area-inset-bottom))}
 .wxbigic svg{width:132px;height:132px}
 .wxclockbox{text-align:center}
 .wxnowline{display:flex;justify-content:space-between;gap:24px;font-size:1.1em;color:var(--muted)}
-.wxclock{font-family:"Space Grotesk",sans-serif;font-size:4.4em;font-weight:500;line-height:1;letter-spacing:-.02em;color:var(--brand);font-variant-numeric:tabular-nums}
+.wxclock{font-family:var(--hf);font-size:4.4em;font-weight:500;line-height:1;letter-spacing:-.02em;color:var(--brand);font-variant-numeric:tabular-nums}
 .big .wxclock{font-size:5em}
 .wxdate{display:flex;gap:8px;align-items:center;justify-content:center;font-size:1.1em}
 .wxdate svg{width:20px;height:20px}
@@ -573,7 +574,7 @@ a.todayline.tap{display:block;color:inherit;text-decoration:none}
 .asearch svg{position:absolute;left:14px;top:50%;width:22px;height:22px;transform:translateY(-50%);color:var(--muted)}
 .asearch input{padding-left:46px}
 details.adv{margin-top:18px;border:1.5px dashed var(--line);border-radius:16px;padding:4px 12px 12px}
-details.adv summary{cursor:pointer;font-weight:700;padding:12px 4px;font-family:"Space Grotesk",sans-serif;font-size:1.1em}
+details.adv summary{cursor:pointer;font-weight:700;padding:12px 4px;font-family:var(--hf);font-size:1.1em}
 
 /* ===================== Version 9 ===================== */
 /* „Mir geht es gut“ nach dem Drücken nur noch als kleine Zeile */
@@ -694,7 +695,7 @@ body.speaking{overflow:hidden}
 /* Version 10.2: Butler oben im Sprech-Modus, Notfall-Knopf, Knopf zurück */
 .sbrand{position:absolute;top:calc(20px + env(safe-area-inset-top));left:0;right:0;margin:auto;width:max-content;display:flex;align-items:center;justify-content:center;gap:12px;padding:6px 10px;border-radius:16px;cursor:default}
 .sbrand .fig{width:58px;height:58px;display:block}
-.sbrand b{font-family:"Space Grotesk",sans-serif;font-size:30px;color:var(--brand);display:block;line-height:1.1;text-align:left}
+.sbrand b{font-family:var(--hf);font-size:30px;color:var(--brand);display:block;line-height:1.1;text-align:left}
 .sbrand small{display:block;font-size:15px;color:var(--muted);font-weight:500;text-align:left}
 .ssos{position:absolute;bottom:calc(28px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:10px;padding:12px 22px;border-radius:999px;border:0;background:var(--red);color:#fff;font:700 18px Inter,sans-serif;cursor:pointer}
 .ssos svg{width:22px;height:22px}
@@ -712,3 +713,35 @@ body.speaking .totop{display:none}
 .loginmore a{font-weight:600}
 .qrbox{width:min(260px,70vw);margin:10px auto;background:#fff;border-radius:14px;padding:8px}
 .qrbox svg{width:100%;height:auto;display:block}
+
+/* ---------- Version 1.1: Aussehen je Partner/Familie, Partner-Bereich, Zustimmung ---------- */
+body.f-rund{--hf:Nunito,"Segoe UI",Arial,sans-serif;--bf:Nunito,"Segoe UI",Arial,sans-serif}
+body.f-rund h1,body.f-rund h2,body.f-rund h3{letter-spacing:0;font-weight:800}
+body.sq{--r:3px}
+body.sq :is(.btn,.chip,.card,.tile,.tile .ic,.iconbtn,.in-f,select,textarea,.req .ic,dialog,.toast,.qty button,.score,.who button,.code,.sos,.medcard,.checkin,.hint,.docic,.reward .ic,.card.confirm .ic,.newbar,.asearch input){border-radius:3px}
+.top .logo img.blogo{width:100%;height:100%;object-fit:contain}
+.splash .fig img.bimg{width:100%;height:100%;object-fit:contain}
+.splash .sl{max-width:70vw;max-height:120px;object-fit:contain}
+.brandprev{border:1.5px solid var(--line);border-radius:var(--r);overflow:hidden}
+.brandprev .bh{display:flex;align-items:center;gap:10px;padding:10px 14px;color:#fff;font-weight:700}
+.brandprev .bh img{height:32px;max-width:120px;object-fit:contain;background:#fff;border-radius:6px;padding:2px}
+.brandprev .bb{padding:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.brandprev .bb span{padding:10px 16px;font-weight:600}
+.imgpick{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.imgpick img{width:64px;height:64px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:var(--alt)}
+.colrow{display:flex;gap:14px;flex-wrap:wrap}
+.colrow label{display:flex;align-items:center;gap:8px;font-weight:600}
+.colrow input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-radius:8px;padding:2px;background:var(--card)}
+.legal{line-height:1.55}
+.legal h1{font-size:1.5em;margin:.2em 0 .6em}.legal h2{font-size:1.2em;margin:1.2em 0 .4em}.legal h3{font-size:1.05em;margin:1em 0 .3em}
+.legal table{border-collapse:collapse;width:100%;font-size:.9em;margin:.6em 0}.legal td,.legal th{border:1px solid var(--line);padding:6px;vertical-align:top;text-align:left}
+.legal blockquote{margin:.6em 0;padding:.4em .8em;border-left:4px solid var(--warn);background:var(--warnbg)}
+.legalbox{max-height:45vh;overflow:auto;border:1.5px solid var(--line);border-radius:var(--r);padding:12px 14px;background:var(--alt)}
+.consent .check{align-items:flex-start}
+.ptable2 .row{padding:10px 0;border-top:1px solid var(--line)}
+.ptable2 .row:first-child{border-top:0}
+textarea.legaled{min-height:50vh;font:14px/1.45 ui-monospace,Menlo,monospace}
+.tips li{margin:.5em 0}
+.hello img.hlogo{max-width:min(320px,80vw);max-height:96px;object-fit:contain;margin-bottom:6px}
+.top .logo:has(img.blogo){width:auto;max-width:120px}
+.top .logo img.blogo{height:40px;width:auto;max-width:120px}

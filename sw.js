@@ -1,6 +1,6 @@
 /* Butler – Service Worker: Benachrichtigungen und schneller Start */
-const CACHE = 'butler-familien-1-0';
-const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'art.js', 'fragen.js', 'config.js', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'butler-familien-1-1';
+const SHELL = ['./', 'index.html', 'app.css', 'fonts.css', 'app.js', 'art.js', 'fragen.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'vendor/js/supabase.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -12,6 +12,8 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
+  // Demo-Datenbank (sehr groß) nicht zwischenspeichern
+  if (u.pathname.includes('/vendor/pglite/') || u.pathname.includes('/demo/')) return;
   // immer frisch vom Server holen (kein veralteter Browser-Zwischenspeicher)
   const fresh = e.request.mode === 'navigate' ? new Request(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }) : new Request(e.request, { cache: 'no-cache' });
   e.respondWith(fetch(fresh).then(r => {
