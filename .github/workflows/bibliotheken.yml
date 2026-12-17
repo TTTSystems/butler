@@ -1,0 +1,44 @@
+# Butler: Programmbibliotheken und Schriften in den Ordner "vendor" holen.
+# Damit lädt die App nichts mehr von fremden Servern (kein Google Fonts, kein jsDelivr).
+# Start: GitHub → Actions → "Bibliotheken holen" → "Run workflow".
+# Jede Datei wird mit einer festen Prüfsumme (SHA-256) kontrolliert.
+name: Bibliotheken holen
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  holen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pakete laden und prüfen
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/p && cd /tmp/p
+          get() { curl -fsSL "https://registry.npmjs.org/$1/-/$2" -o "$2"; echo "$3  $2" | sha256sum -c -; mkdir -p "x/$2"; tar xzf "$2" -C "x/$2"; }
+          get @supabase/supabase-js supabase-js-2.120.1.tgz 0a361b0c36e0e79e93047eadf804c1118381a9d9f2a51109ee6668038f798772
+          get jspdf jspdf-4.2.1.tgz e97bd16e3211928442c631b20dcefa78a8e10dad8ccbe97160b89b214745603a
+          get qrcode-generator qrcode-generator-2.0.4.tgz 02e2e18a99a90b02dad940851f59b7c3c5fd1ab79cbdece8595cb06328878159
+          get @electric-sql/pglite pglite-0.6.3.tgz dd118957fe7cc9006810e313c15373514ccdcdecdb07132a7d5081b1578d78c3
+          get @fontsource-variable/inter inter-5.3.2.tgz 3f4591ec7f7cf1763ce7afb6dc8c4c351ae7c942f18ec344491acb231b27a409
+          get @fontsource-variable/space-grotesk space-grotesk-5.3.1.tgz 8f21672d900221b9cdb50aeadbe1d8d29009c3008e66afae066fb49e69d98616
+          get @fontsource-variable/nunito nunito-5.3.1.tgz 26996c2899a4d8721da396b520605ba682a7c91b06cdd69eac0bfba4f9206c49
+          V="$GITHUB_WORKSPACE/vendor"
+          rm -rf "$V/js" "$V/fonts" "$V/pglite"; mkdir -p "$V/js" "$V/fonts" "$V/pglite"
+          cp x/supabase-js-2.120.1.tgz/package/dist/umd/supabase.js "$V/js/supabase.js"
+          cp x/jspdf-4.2.1.tgz/package/dist/jspdf.umd.min.js "$V/js/jspdf.umd.min.js"
+          cp x/qrcode-generator-2.0.4.tgz/package/dist/qrcode.js "$V/js/qrcode.js"
+          for f in inter-latin-wght-normal inter-latin-ext-wght-normal; do cp "x/inter-5.3.2.tgz/package/files/$f.woff2" "$V/fonts/"; done
+          for f in space-grotesk-latin-wght-normal space-grotesk-latin-ext-wght-normal; do cp "x/space-grotesk-5.3.1.tgz/package/files/$f.woff2" "$V/fonts/"; done
+          for f in nunito-latin-wght-normal nunito-latin-ext-wght-normal; do cp "x/nunito-5.3.1.tgz/package/files/$f.woff2" "$V/fonts/"; done
+          for f in inter space-grotesk nunito; do cp x/$f-*.tgz/package/LICENSE "$V/fonts/LICENSE-$f.txt"; done
+          cd x/pglite-0.6.3.tgz/package/dist
+          find . -type f ! -name "*.map" ! -name "*.d.ts" ! -name "*.d.cts" ! -name "*.cjs" -exec cp --parents {} "$V/pglite/" \;
+          cp ../LICENSE "$V/pglite/LICENSE" 2>/dev/null || true
+          du -sh "$V"/*
+      - name: Speichern
+        run: |
+          git config user.name "Butler-Bibliotheken"
+          git config user.email "actions@users.noreply.github.com"
+          git add vendor
+          git diff --cached --quiet && echo "Nichts Neues" || (git commit -m "Bibliotheken und Schriften aktualisiert" && git push)
