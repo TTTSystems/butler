@@ -2,7 +2,7 @@
    Erfundene Beispielfamilie. Nichts wird gespeichert oder verschickt – beim Neuladen beginnt alles von vorn. */
 'use strict';
 (async function () {
-  const PGLITE = 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.6.3/dist/';
+  const PGLITE = new URL('../vendor/pglite/', location.href).href; // PGlite 0.6.3, liegt bei der App
   const FAM = 'd0000000-0000-0000-0000-00000000f001', AGNES = 'd0000000-0000-0000-0000-0000000000b1';
   const ROLES = [
     { em: '👵', t: 'Oma Agnes', s: 'Einfache Ansicht: große Kacheln, Einkaufen mit Bildern, Notfall-Knopf', user: 'agnes', nur: false },
