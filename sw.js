@@ -1,5 +1,5 @@
 /* Butler – Service Worker: Benachrichtigungen und schneller Start */
-const CACHE = 'butler-familien-1-3';
+const CACHE = 'butler-familien-1-3-1';
 const SHELL = ['./', 'index.html', 'app.css', 'fonts.css', 'app.js', 'art.js', 'fragen.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'vendor/js/supabase.js'];
 
 self.addEventListener('install', e => {

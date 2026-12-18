@@ -7,7 +7,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active', FAM_KEY = 'butler-family-code';
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.3.1';
 const APP_URL = () => location.origin + location.pathname.replace(/index\.html$/, '');
 
 const TYPES = {
@@ -2448,7 +2448,7 @@ function maybeSpeak() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     speakHiddenAt = Date.now();
-    if (speakSt?.on) speakAbort();        // App weggelegt: nichts halb Aufgenommenes verschicken
+    if (speakSt?.on) speakAbort(); else speakMicRelease();        // App weggelegt: nichts halb Aufgenommenes verschicken, Mikrofon frei
   } else if (speakHiddenAt && Date.now() - speakHiddenAt > 15000) {
     speakPending = true;
     if (speakEl) closeSpeak();
@@ -2508,24 +2508,42 @@ function speakShow(state, h, sub, live = '') {
   $('#spk-s', speakEl).textContent = sub;
   $('#spk-t', speakEl).textContent = live;
 }
+// Version 1.3.1: Mikrofon und Tonmessung für die ganze Sprech-Sitzung behalten.
+// iPhone (vor allem als App auf dem Startbildschirm) liefert nach dem Abschalten und erneuten Anfordern
+// des Mikrofons oft eine stumme Spur → zweite Aufnahme blieb leer („Ich habe nichts gehört“).
+let speakMic = null, speakAC = null, speakMicTimer = 0;
+async function speakMicGet() {
+  clearTimeout(speakMicTimer);
+  const live = speakMic?.getAudioTracks().some(t => t.readyState === 'live' && !t.muted);
+  if (live) return speakMic;
+  speakMicRelease();
+  speakMic = await navigator.mediaDevices.getUserMedia({ audio: true });
+  return speakMic;
+}
+function speakMicRelease() {
+  clearTimeout(speakMicTimer);
+  try { speakMic?.getTracks().forEach(t => t.stop()); } catch { }
+  speakMic = null;
+}
+function speakMicLater() { clearTimeout(speakMicTimer); speakMicTimer = setTimeout(speakMicRelease, 3 * 60000); }   // nach 3 Minuten Ruhe Mikrofon freigeben
 function speakStop(st) {
   st.on = false; wakeOff();
-  clearInterval(st.meter); try { st.actx?.close(); } catch { }
+  clearInterval(st.meter); try { st.src?.disconnect(); } catch { }
   try { st.rec && (st.rec.onend = null, st.rec.stop()); } catch { }
   return new Promise(res => {
-    const done = () => { st.stream?.getTracks().forEach(t => t.stop()); res(); };
+    const done = () => { if (st.stream) speakMicLater(); res(); };
     if (st.mr && st.mr.state !== 'inactive') { st.mr.onstop = done; try { st.mr.stop(); } catch { done(); } } else done();
   });
 }
 // Version 1.2: abgebrochen (App weggelegt) → Anzeige auf „Tippen“, nicht weiter „Ich höre zu“ (sonst startete erst der nächste Tipp die Aufnahme)
-function speakAbort() { if (speakSt?.on) { speakStop(speakSt); speakShow('idle', ...SPEAK_WAIT); } }
+function speakAbort() { if (speakSt?.on) { speakStop(speakSt); speakShow('idle', ...SPEAK_WAIT); } speakMicRelease(); }
 async function speakStart() {
   const st = speakSt = { on: true, state: 'rec', chunks: [], text: '', interim: '', started: Date.now(), mr: null, rec: null, stream: null };
   speakShow('rec', 'Ich höre zu …', 'Sprechen Sie einfach. Wenn Sie fertig sind, tippen Sie irgendwo auf den Bildschirm.');
   wakeOn();
   try {
-    st.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (!st.on) { st.stream.getTracks().forEach(t => t.stop()); return; }
+    st.stream = await speakMicGet();
+    if (!st.on) { speakMicLater(); return; }
     const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => window.MediaRecorder?.isTypeSupported?.(t));
     st.mr = new MediaRecorder(st.stream, type ? { mimeType: type } : undefined);
     st.mr.ondataavailable = e => { if (e.data.size) st.chunks.push(e.data); };
@@ -2533,9 +2551,10 @@ async function speakStart() {
     // Version 10.4: hören, ob jemand spricht (Lautstärke am Mikrofon – klappt auch ohne Spracherkennung)
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
-      st.actx = new AC(); st.actx.resume?.().catch(() => { });
+      if (!speakAC || speakAC.state === 'closed') speakAC = new AC();
+      st.actx = speakAC; st.actx.resume?.().catch(() => { });
       const an = st.actx.createAnalyser(); an.fftSize = 1024;
-      st.actx.createMediaStreamSource(st.stream).connect(an);
+      st.src = st.actx.createMediaStreamSource(st.stream); st.src.connect(an);
       const buf = new Float32Array(an.fftSize);
       st.levelOk = false;
       st.meter = setInterval(() => {
@@ -2600,7 +2619,10 @@ async function speakSend() {
   const text = (st.text + ' ' + (st.interim || '')).replace(/\s+/g, ' ').trim();
   const blob = st.chunks.length ? new Blob(st.chunks, { type: st.mr?.mimeType || 'audio/mp4' }) : null;
   const dur = Date.now() - st.started;
-  if (!text && (!blob || dur < 1500)) return speakShow('idle', 'Ich habe nichts gehört', 'Tippen Sie auf den Bildschirm und sprechen Sie noch einmal.');
+  if (!text && (!blob || dur < 1500)) {
+    if (dur >= 1500) speakMicRelease();   // lange aufgenommen, aber nichts angekommen → beim nächsten Mal Mikrofon frisch anfordern
+    return speakShow('idle', 'Ich habe nichts gehört', 'Tippen Sie auf den Bildschirm und sprechen Sie noch einmal.');
+  }
   const t = speakTile();
   let audio = null;
   try { if (blob) audio = await uploadVoice(blob); } catch (e) { console.warn('Sprech-Modus: Ton hochladen', e); }
