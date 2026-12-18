@@ -7,7 +7,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active', FAM_KEY = 'butler-family-code';
-const APP_VERSION = '1.1';
+const APP_VERSION = '1.2';
 const APP_URL = () => location.origin + location.pathname.replace(/index\.html$/, '');
 
 const TYPES = {
@@ -615,8 +615,73 @@ async function loginWith(r, password) {
   me = null;
   return activate(accKey(a));
 }
+/* ---------- Version 1.2: Anmeldung nur für den Partner-Bereich (E-Mail + Passwort, ohne Familie) ---------- */
+const PACC_KEY = 'butler-partner-acc';
+let pClient = null;
+const partnerClient = () => pClient ||= window.supabase.createClient(CFG.url, CFG.anonKey, { auth: { storageKey: 'butler-auth-partner', persistSession: true, autoRefreshToken: true } });
+async function activatePartner() {
+  if (!store.get(PACC_KEY)) return false;
+  const c = partnerClient();
+  const { data: { session } } = await c.auth.getSession();
+  if (!session) { store.set(PACC_KEY, null); return false; }
+  sb = c; fam = null;
+  me = { id: null, partnerOnly: true, role: 'partner', display_name: session.user.email, active: true };
+  document.body.classList.remove('big');
+  return true;
+}
+async function partnerLogin(email, password) {
+  const c = partnerClient();
+  const { error } = await c.auth.signInWithPassword({ email, password });
+  if (error) throw /Invalid login/i.test(error.message) ? new Error('E-Mail oder Passwort stimmt nicht.') : error;
+  const { data: mine } = await c.rpc('my_partners');
+  if (!(mine || []).length) {
+    await c.auth.signOut().catch(() => { });
+    throw new Error('Mit diesem Konto gibt es keinen Partner-Zugang. Familien melden sich auf der normalen Anmeldeseite mit Familien-ID an.');
+  }
+  store.set(PACC_KEY, { email: email.toLowerCase() });
+  me = null;
+  return activatePartner();
+}
+function renderPartnerLogin() {
+  pubShell('Partner-Bereich', 'Für Partner-Admins (z. B. einer Genossenschaft): Anmelden mit E-Mail und Passwort.',
+    `<form class="card" id="plf"><label class="f" for="plm">E-Mail</label><input class="in-f" id="plm" type="email" autocomplete="username" required>
+      <label class="f" for="plp">Passwort</label><div class="pwbox"><input class="in-f" id="plp" type="password" autocomplete="current-password" required>${eyeBtn('plp')}</div>
+      <button class="btn wide" style="margin-top:18px">Anmelden</button></form>
+     <p style="text-align:center"><a href="#/vergessen">Passwort vergessen?</a></p>`);
+  bindEyes($('#plf'));
+  $('#plf').onsubmit = e => {
+    e.preventDefault();
+    busy(e.target.querySelector('button'), async () => { if (await partnerLogin($('#plm').value.trim(), $('#plp').value)) { location.hash = '#/partner'; route(); } });
+  };
+}
+async function renderPartnerInvite(token) {
+  let inv;
+  try { inv = await prpc('partner_invite_info', { p_token: token }); }
+  catch (err) { return pubShell('Einladung abgelaufen', esc(err.message), ''); }
+  pubShell(`Willkommen${inv.name ? ', ' + esc(inv.name) : ''}!`, `Du wirst Partner-Admin für <b>${esc(inv.partner)}</b>. Damit gibst du neue Familien frei und pflegst Aussehen und Rechtstexte. Familiendaten (Aufgaben, Namen, Fotos) siehst du nicht.`,
+    `<form class="card" id="pif"><label class="f">E-Mail</label><div class="code">${esc(inv.email)}</div>
+      ${inv.has_account ? `<p class="muted">Zu dieser E-Mail gibt es schon ein Konto. Bitte dessen Passwort eingeben.</p>
+        <label class="f" for="pip1">Passwort</label><div class="pwbox"><input class="in-f" id="pip1" type="password" autocomplete="current-password" required>${eyeBtn('pip1')}</div>`
+      : pwPair('pip', 10)}
+      <button class="btn wide" style="margin-top:18px">${inv.has_account ? 'Einladung annehmen' : 'Passwort festlegen und loslegen'}</button></form>`, false);
+  bindEyes($('#pif'));
+  $('#pif').onsubmit = e => {
+    e.preventDefault();
+    busy(e.target.querySelector('button'), async () => {
+      const pw = inv.has_account ? $('#pip1').value : pwPairRead($('#pif'), 'pip', 10);
+      if (!inv.has_account && !/[A-ZÄÖÜ]/.test(pw) | !/[a-zäöüß]/.test(pw) | !/[\d\W_]/.test(pw)) throw new Error('Bitte Groß- und Kleinbuchstaben und eine Zahl oder ein Sonderzeichen benutzen.');
+      const r = await prpc('partner_invite_accept', { p_token: token, p_password: pw });
+      if (await partnerLogin(r.email, pw)) { location.hash = '#/partner'; route(); }
+    });
+  };
+}
 async function logout() {
   if (!(await ask('Abmelden?', 'Auf diesem Gerät muss danach wieder das Passwort eingegeben werden.', 'Abmelden', 'Abbrechen'))) return;
+  if (me?.partnerOnly) {
+    await sb.auth.signOut().catch(() => { });
+    store.set(PACC_KEY, null); me = sb = null;
+    location.hash = '#/'; return route();
+  }
   const u = store.get(ACTIVE_KEY);
   try { await unsubscribePush(); } catch { }
   await sb.auth.signOut();
@@ -701,7 +766,7 @@ function header(title, back) {
   const n = unreadTotal();
   return `<header class="top"><div class="in">
     ${back ? `<a class="iconbtn" href="${back}" data-back aria-label="Zurück">${IC.back}</a>` : `<span class="logo">${logoHtml()}</span>`}
-    <b>${esc(title)}</b><span class="sp"></span>${switchBtn}
+    <b class="${!back && title === APPN && nameInLogo() ? 'vh' : ''}">${esc(title)}</b><span class="sp"></span>${switchBtn}
     <button class="iconbtn bellbtn ${n ? 'has' : ''}" data-act="bell" aria-label="${n ? n + ' neue Nachrichten' : 'Keine neuen Nachrichten'}">${IC.bell}${n ? `<span class="dot">${n > 9 ? '9+' : n}</span>` : ''}</button>
     ${!isParent() ? `` : `<a class="iconbtn" href="#/profil" aria-label="Einstellungen">${IC.gear}</a>`}
   </div></header>${n && !back && !unread.list.length ? `<a class="newbar" href="#/fotos"><span class="ndot"></span>📷 ${esc(photoWaitText())}</a>` : ''}${n && !back && unread.list.length ? `<a class="newbar" href="#/aufgabe/${unread.list[0].request_id}"><span class="ndot"></span>${n - pendingPhotos === 1 ? `Neue Nachricht von ${esc(name(unread.list[0].last_author))}: ${esc(unread.list[0].title)}` : `${n - pendingPhotos} neue Nachrichten – ${unread.list.length === 1 ? esc(unread.list[0].title) : 'bei ' + unread.list.length + ' Aufgaben'}`}</a>` : ''}`;
@@ -746,10 +811,14 @@ async function route(soft, keepY) {
     const pick = list.find(a => accKey(a) === active) || list[0];
     if (publicPage(page)) return publicPage(page)(arg, arg2);
     if (pick && await activate(accKey(pick)).catch(() => false)) { /* weiter */ }
+    else if (await activatePartner().catch(() => false)) { /* nur Partner-Bereich */ }
+    else if (page === 'partner') return renderPartnerLogin();
     else if (page !== 'login') return renderLogin();
   }
   if (publicPage(page) && page !== 'login') return publicPage(page)(arg, arg2);
   if (page === 'login') return renderLogin(arg === 'weitere', arg === 'weitere' ? arg2 : arg);
+  // Version 1.2: Partner-Admin ohne eigene Familie sieht nur den Partner-Bereich
+  if (me?.partnerOnly) { try { await renderPartner(page === 'partner' ? arg : undefined); } catch (e) { fail(e); } return; }
   // Version 1.1: Datenschutz/Nutzungsbedingungen/Gesundheitsdaten zuerst bestätigen
   if (await consentGate()) return;
   if (page === 'master') { try { await renderMaster(); } catch (e) { fail(e); } return; }
@@ -868,7 +937,7 @@ function reqCard(r, opts = {}) {
     <div class="grow"><h3>${esc(r.title)}</h3>
       <div class="meta">${opts.from ? `von ${esc(name(r.created_by))}${r.entered_by ? ` (eingetragen von ${esc(name(r.entered_by))})` : ''} · ` : ''}${esc(dueText(r))}${r.status === 'offen' && !isParent() ? ` · ${ago(r.sent_at || r.created_at)}` : ''}</div>
       <div class="row" style="margin-top:6px;gap:8px"><span class="pill ${cls}">${st}</span>${who ? `<span class="muted" style="font-size:.9em">${who}</span>` : ''}
-      ${!isParent() && r.status === 'offen' ? `<span class="pill gold">+${r.points} Punkte</span>` : ''}
+      ${!isParent() && r.status === 'offen' && gv('punkte') ? `<span class="pill gold">+${r.points} Punkte</span>` : ''}
       ${r.needs_license ? `<span class="pill">Führerschein</span>` : ''}
       ${targetName(r) && r.status === 'offen' ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}${nu ? `<span class="pill newpill">Neue Nachricht</span>` : ''}${r.thanked_at ? `<span class="heartmini" title="Danke gesagt">${IC.heart}</span>` : ''}${r.status === 'uebernommen' && (r.offers || []).length && (r.assignee === me.id || isAdmin()) ? `<span class="pill offerpill">🙋 ${r.offers.length === 1 ? '1 kann' : r.offers.length + ' können'} auch</span>` : ''}${r.status === 'uebernommen' && r.assignee !== me.id && (r.offers || []).includes(me.id) ? `<span class="pill offerpill">🙋 Angeboten</span>` : ''}</div>
       ${opts.thumbs || ''}${stampLine(r)}
@@ -1231,7 +1300,7 @@ async function renderRequest(id) {
 
   app().innerHTML = header(typeTitle(r.type), back) + `<main class="wrap" style="max-width:820px"><div class="stack">
     <div class="card stack">
-      <div class="row"><span class="pill ${cls}">${st}</span>${!isParent() ? `<span class="pill gold">${r.points} Punkte</span>` : ''}${r.needs_license ? '<span class="pill">Führerschein nötig</span>' : ''}${r.store ? `<span class="pill">${esc(STORES[r.store] || r.store)}</span>` : ''}${targetName(r) ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}</div>
+      <div class="row"><span class="pill ${cls}">${st}</span>${!isParent() && gv('punkte') ? `<span class="pill gold">${r.points} Punkte</span>` : ''}${r.needs_license ? '<span class="pill">Führerschein nötig</span>' : ''}${r.store ? `<span class="pill">${esc(STORES[r.store] || r.store)}</span>` : ''}${targetName(r) ? `<span class="pill">An ${esc(targetName(r))}</span>` : ''}</div>
       <h1>${esc(r.title)}</h1>
       <p class="muted">Von ${esc(name(r.created_by))}${r.entered_by ? ` (eingetragen von ${esc(name(r.entered_by))})` : ''} · ${esc(dueText(r))}${r.assignee ? ` · ${isParent() ? esc(name(r.assignee)) + ' kümmert sich darum' : 'übernommen von ' + esc(name(r.assignee))}` : ''}</p>
       ${stampLine(r)}
@@ -1365,6 +1434,26 @@ function receiptDialog(r, thenReport) {
 
 /* ---------- Helfer ---------- */
 let takenOpen = false;
+// Version 1.2: "Mir geht es gut" – eine schmale Zeile je Oma/Opa mit eingeschaltetem Check-in (ausblendbar bis morgen)
+const CK_KEY = 'butler-ck-hidden';
+async function checkinLines() {
+  let rows = [];
+  try { rows = await rpc('checkins_today') || []; } catch { return ''; }
+  const hid = store.get(CK_KEY, {}), today = todayKey();
+  const nowHM = new Date().toLocaleTimeString('de-DE', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+  return rows.filter(r => hid[r.profile_id] !== today).map(r => {
+    const n = esc(name(r.profile_id));
+    const late = !r.done_at && nowHM >= r.until;
+    const t = r.done_at ? `<b>${n}</b> geht es gut <small>heute um ${new Date(r.done_at).toLocaleTimeString('de-DE', { timeZone: TZ, hour: '2-digit', minute: '2-digit' })} Uhr gemeldet</small>`
+      : `<b>${n}</b> hat sich heute noch nicht gemeldet <small>${late ? 'Vielleicht kurz anrufen?' : 'Check-in bis ' + esc(r.until) + ' Uhr'}</small>`;
+    return `<div class="ckline ${r.done_at ? 'ok' : late ? 'late' : ''}"><span class="e">${r.done_at ? '💚' : late ? '⚠️' : '⏳'}</span><span class="t">${t}</span><button class="xbtn" data-ckhide="${r.profile_id}" aria-label="Ausblenden bis morgen">×</button></div>`;
+  }).join('');
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-ckhide]'); if (!b) return;
+  const h = store.get(CK_KEY, {}); h[b.dataset.ckhide] = todayKey(); store.set(CK_KEY, h);
+  b.closest('.ckline')?.remove();
+});
 async function renderHelper(tab) {
   const rows = await q(sb.from('requests').select('*').in('status', ['offen', 'uebernommen', 'gemeldet']).order('created_at', { ascending: true }));
   const urgent = r => (r.type === 'notfall' ? 0 : 1);
@@ -1384,11 +1473,12 @@ async function renderHelper(tab) {
   const firstName = me.display_name.split(' ')[0];
   const hearts = tab === 'offen' ? await heartCount().catch(() => ({ total: 0 })) : { total: 0 };
   const invs = tab === 'offen' && tileOf('einladung')?.active ? (await upcomingInvites().catch(() => [])).filter(inviteForMe) : [];
+  const cks = tab === 'offen' ? await checkinLines() : '';
   const busy = mine.filter(r => r.status === 'uebernommen').length;
   app().innerHTML = header(APPN) + `<main class="wrap">
     <div class="hello"><span class="fig" style="width:72px;height:72px">${BUTLER}</span><div><h1>${tab === 'meine' ? 'Deine Aufgaben' : `Hallo ${esc(firstName)}!`}</h1>
     <p class="muted">${tab === 'meine' ? (mine.length ? 'Das hast du übernommen. Wenn du fertig bist, tippe auf „Ich bin fertig“. Abhaken macht der Auftraggeber.' : '') : open.length ? `${open.length} ${open.length === 1 ? 'Aufgabe wartet' : 'Aufgaben warten'} auf jemanden.` : 'Gerade ist alles versorgt.'}</p></div></div>
-    ${tab === 'offen' ? installHint() + helperInvites(invs) + (hearts.total && gv('danke') && hearts.total > store.get('butler-thanks-hidden', -1) ? `<div class="heartline hasx"><a href="#/rangliste">${IC.heart}<span><b>${hearts.month}</b> ${hearts.month === 1 ? 'Dankeschön' : 'Dankeschöns'} diesen Monat <span class="muted">· insgesamt ${hearts.total}</span></span><span class="go">›</span></a><button class="btn ghost small" data-hidethanks="${hearts.total}">Ausblenden</button></div>` : '') : ''}
+    ${tab === 'offen' ? installHint() + cks + helperInvites(invs) + (hearts.total && gv('danke') && hearts.total > store.get('butler-thanks-hidden', -1) ? `<div class="heartline hasx"><a href="#/rangliste">${IC.heart}<span><b>${hearts.month}</b> ${hearts.month === 1 ? 'Dankeschön' : 'Dankeschöns'} diesen Monat <span class="muted">· insgesamt ${hearts.total}</span></span><span class="go">›</span></a><button class="btn ghost small" data-hidethanks="${hearts.total}">Ausblenden</button></div>` : '') : ''}
     ${tab === 'offen' && parentsList().length ? `<div class="actrow">${restricted() ? '' : `<a class="btn sec" href="#/auftrag">${IC.phone} Für ${parentsList().map(p => esc(name(p.id))).join(' / ')} eintragen</a>`}<a class="sym" href="#/fotos" aria-label="Foto teilen">${IC.cam}<span>Foto</span></a>${setting('stories_on') ? `<a class="sym" href="#/geschichten" aria-label="Geschichten sammeln">${IC.book}<span>Geschichten</span></a>` : ''}</div>` : ''}
     ${toConfirm.length && tab === 'offen' ? `<h2 style="margin:0 0 12px">Bitte abhaken</h2><div class="list" style="margin-bottom:22px">${toConfirm.map(r => reqCard(r, { from: true })).join('')}</div>` : ''}
     ${!me.has_license && tab !== 'meine' && open.some(r => r.needs_license) ? `<p class="muted">Fahrdienste kann nur übernehmen, wer einen Führerschein hat.</p>` : ''}
@@ -1719,7 +1809,7 @@ async function renderAdmin(section) {
     <a class="tile" href="#/admin/namen"><span class="ic">${IC.heart}</span><b>Anzeigenamen</b><span>Mama und Papa, Oma und Opa – je nach Gruppe</span></a>
     <a class="tile" href="#/admin/texte"><span class="ic">${IC.bell}</span><b>Mitteilungstexte</b><span>Was aufs Handy kommt, pro Kachel</span></a>
     <a class="tile" href="#/admin/alarm"><span class="ic">${IC.notfall}</span><b>Notfall-Alarm</b><span>Alexa-Durchsage, Licht, SMS oder Anruf</span></a>
-    <a class="tile" href="#/admin/versionen"><span class="ic">${IC.toggle}</span><b>Geräte und Versionen</b><span>Welche App-Version auf welchem Gerät, Bausteine aktuell?</span></a>
+    <a class="tile" href="#/admin/versionen"><span class="ic">${IC.toggle}</span><b>Geräte und Versionen</b><span>Welche App-Version auf welchem Gerät?</span></a>
     <a class="tile" href="#/admin/reset"><span class="ic">${IC.trash}</span><b>Zurücksetzen</b><span>Nach dem Testbetrieb: Daten löschen, vorher sichern</span></a>
   </div></details></main>` + tabs('admin');
   bindHeader();
@@ -1744,7 +1834,7 @@ async function adminUsers() {
   cache.people = null; await people();
   const ppl = Object.values(cache.people).sort((a, b) => a.role.localeCompare(b.role) || a.display_name.localeCompare(b.display_name));
   const gOf = id => pg.filter(x => x.profile_id === id).map(x => gs.find(g => g.id === x.group_id)?.name).filter(Boolean);
-  const onlyKids = settings.find(s => s.key === 'points_only_grandkids')?.value !== false;
+
   const ROLE = { eltern: 'Oma/Opa', helfer: 'Helfer', admin: 'Admin' };
   app().innerHTML = header('Benutzer', '#/admin') + `<main class="wrap" style="max-width:900px"><div class="stack">
     <h1>Benutzer</h1>
@@ -1759,11 +1849,11 @@ async function adminUsers() {
       <p class="muted">Familien bekommen eine eigene Rangliste. Gruppen (Kinder, Enkelkinder, Partner) dienen zum Sortieren.</p>
       <div class="row">${gs.map(g => `<span class="pill ${g.kind === 'familie' ? 'gold' : ''}">${esc(g.name)}</span>`).join('')}</div>
       <form id="gf" class="row"><input class="in-f grow" id="gn" placeholder="Neuer Name" maxlength="40" required><select class="in-f" id="gk" style="width:auto"><option value="familie">Familie</option><option value="gruppe">Gruppe</option></select><button class="btn sec">Hinzufügen</button></form>
-      <label class="check"><input type="checkbox" id="ok" ${onlyKids ? 'checked' : ''}> Punkte nur für die Gruppe „Enkelkinder“</label>
+      <small class="muted">Was jemand bei „Punkte“ sieht, stellst du bei der Person ein (Person antippen).</small>
     </div></div></main>` + tabs('admin');
   bindHeader();
   inviteSection($('#invsec'), gs);
-  $('#ok').onchange = async e => { try { await q(sb.from('settings').upsert({ key: 'points_only_grandkids', value: e.target.checked })); toast('Gespeichert.'); } catch (err) { fail(err); } };
+
   $('#gf').onsubmit = async e => { e.preventDefault(); try { await q(sb.from('groups').insert({ name: $('#gn').value.trim(), kind: $('#gk').value })); cache.groups = null; route(true); } catch (err) { fail(err); } };
   app().onclick = e => {
     const b = e.target.closest('button'); if (!b || b.closest('#invsec')) return;
@@ -1922,7 +2012,7 @@ function productDialog(p) {
     <label class="f" for="pn">Name</label><input class="in-f" id="pn" required maxlength="80" value="${esc(p.name)}">
     <label class="f" for="ps">Größe</label><input class="in-f" id="ps" maxlength="40" value="${esc(p.size)}" placeholder="z. B. 500 g">
     <label class="f" for="pc">Abteilung</label><select class="in-f" id="pc">${CATS.map(([k, l]) => `<option value="${k}" ${k === p.category ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <label class="f" for="pi">Foto-Adresse</label><input class="in-f" id="pi" value="${esc(p.image_url || '')}" placeholder="leer = gezeichnetes Bild">
+    <label class="f" for="pi">Foto-Adresse</label><div class="row"><input class="in-f grow" id="pi" value="${esc(p.image_url || '')}" placeholder="leer = gezeichnetes Bild"><button type="button" class="btn ghost small" data-pistd>Standard</button></div>
     <div class="row" style="margin-top:10px"><input class="in-f grow" id="os" placeholder="Foto suchen, z. B. ${esc(p.name || 'Milch')}" value="${esc(p.name)}"><button type="button" class="btn sec" data-off>Suchen</button></div>
     <div id="offr" class="offgrid" style="margin-top:10px"></div>
     <label class="check"><input type="checkbox" id="pa" ${p.active ? 'checked' : ''}> Im Laden anzeigen</label>
@@ -1932,6 +2022,7 @@ function productDialog(p) {
   d.addEventListener('click', async e => {
     const pick = e.target.closest('[data-img]');
     if (pick) { d.querySelector('#pi').value = pick.dataset.img; prev(); return; }
+    if (e.target.closest('[data-pistd]')) { d.querySelector('#pi').value = ''; prev(); return; }
     if (!e.target.closest('[data-off]')) return;
     const box = d.querySelector('#offr');
     box.innerHTML = '<p class="muted">Suche läuft …</p>';
@@ -2390,10 +2481,10 @@ function openSpeak(wait) {
     }
     if (e.target.closest('[data-brand]')) {
       // 5× schnell auf den Butler tippen = zur normalen Startseite (für Thomas, nicht für Oma/Opa gedacht)
-      e.stopPropagation();
+      // Version 1.2: ein einzelner Tipp auf den Butler zählt wie überall sonst (aufnehmen/abschicken)
       const t = Date.now(); taps = taps.filter(x => t - x < 3000).concat(t);
-      if (taps.length >= 5) { closeSpeak(); location.hash = '#/'; }
-      return;
+      if (taps.length >= 5) { e.stopPropagation(); closeSpeak(); location.hash = '#/'; return; }
+      if (taps.length > 1) return;
     }
     if (!speakSt) return;
     if (speakSt.on) return speakSend();
@@ -2426,7 +2517,8 @@ function speakStop(st) {
     if (st.mr && st.mr.state !== 'inactive') { st.mr.onstop = done; try { st.mr.stop(); } catch { done(); } } else done();
   });
 }
-function speakAbort() { if (speakSt?.on) speakStop(speakSt); }
+// Version 1.2: abgebrochen (App weggelegt) → Anzeige auf „Tippen“, nicht weiter „Ich höre zu“ (sonst startete erst der nächste Tipp die Aufnahme)
+function speakAbort() { if (speakSt?.on) { speakStop(speakSt); speakShow('idle', ...SPEAK_WAIT); } }
 async function speakStart() {
   const st = speakSt = { on: true, state: 'rec', chunks: [], text: '', interim: '', started: Date.now(), mr: null, rec: null, stream: null };
   speakShow('rec', 'Ich höre zu …', 'Sprechen Sie einfach. Wenn Sie fertig sind, tippen Sie irgendwo auf den Bildschirm.');
@@ -2468,9 +2560,19 @@ async function speakStart() {
           st.interim = mid.trim();
           if (speakSt === st && st.on) $('#spk-t', speakEl).textContent = (st.text + ' ' + st.interim).trim();
         };
-        r.onerror = ev => console.warn('Sprech-Modus: Spracherkennung', ev.error);
+        r.onerror = ev => {
+          console.warn('Sprech-Modus: Spracherkennung', ev.error);
+          // Version 1.2: Mitschreiben nicht erlaubt (z. B. ohne Tipp beim Öffnen) → nicht so tun, als würde zugehört
+          if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(ev.error)) {
+            st.recDead = true; st.rec = null;
+            if (!st.mr && st.on && speakSt === st) {
+              st.on = false; wakeOff(); clearInterval(st.idleTimer);
+              speakShow('idle', 'Bitte einmal tippen', 'Dann höre ich zu.');
+            }
+          }
+        };
         // manche Geräte hören nach einer Pause auf – dann weiter zuhören, solange aufgenommen wird
-        r.onend = () => { if (st.on && speakSt === st) setTimeout(() => st.on && go(), 250); };
+        r.onend = () => { if (st.on && speakSt === st && !st.recDead) setTimeout(() => st.on && !st.recDead && go(), 250); };
         r.start();
       } catch (e) { st.rec = null; }
     };
@@ -2854,13 +2956,7 @@ async function thanksDialog(r) {
   if (!r?.assignee || r.thanked_at) return;
   const bonus = +setting('thanks_bonus', 5) || 0;
   let gets = bonus > 0;
-  if (gets && setting('points_only_grandkids')) {
-    try {
-      const pg = await q(sb.from('profile_groups').select('group_id').eq('profile_id', r.assignee));
-      const kids = (cache.groups || []).find(g => g.name === 'Enkelkinder');
-      gets = !!kids && pg.some(x => x.group_id === kids.id);
-    } catch { gets = false; }
-  }
+
   const who = name(r.assignee);
   // Ein Tipp genügt: das Dankeschön geht sofort raus (ohne Text oder Sprachnachricht)
   const d = dialog(`<form method="dialog"><div class="db center-text thanks">
@@ -3176,7 +3272,7 @@ async function adminGame() {
   app().innerHTML = header('Punkte und Belohnungen', '#/admin') + `<main class="wrap" style="max-width:760px"><div class="stack">
     <h1>Punkte und Belohnungen</h1>
     <div class="card stack">
-      ${sw('points_only_grandkids', 'Punkte nur für die Gruppe „Enkelkinder“')}
+      <p class="muted">Punkte bekommen alle Helfer. Was jemand davon sieht (Punktestand, Rangliste, Belohnungen, Sammelalbum …), stellst du unter „Benutzer“ bei der Person ein. Ausgeblendetes wird im Hintergrund weiter gesammelt.</p>
       ${sw('ranking_history', 'Frühere Monate in der Rangliste zeigen', 'Die Rangliste beginnt jeden Monat neu. Ist das aus, sehen Helfer nur den aktuellen Monat. Du als Admin siehst immer alles.')}
       ${sw('rewards_on', 'Belohnungen einschalten', 'Oma und Opa legen sie fest, Helfer lösen Punkte dafür ein.')}
       ${sw('cards_on', 'Sammelkarten verteilen', 'Jede abgehakte Aufgabe mit Punkten bringt eine Karte.')}
@@ -3391,9 +3487,9 @@ async function adminImages() {
     <h1>Bilder austauschen</h1>
     <p class="muted">Am besten quadratische Bilder. Sie werden automatisch verkleinert. PNG mit durchsichtigem Hintergrund bleibt durchsichtig.</p>
     <div class="card stack"><h2>Der Butler</h2><p class="muted">Erscheint auf dem Startbildschirm, oben links und auf den Startseiten.</p>
-      <div class="row"><span class="fig" style="width:96px;height:96px;display:block">${BUTLER}</span><span class="grow"></span>${up('data-butler')}${custom ? `<button class="btn ghost small" data-butler-reset>Original</button>` : ''}</div></div>
+      <div class="row"><span class="fig" style="width:96px;height:96px;display:block">${BUTLER}</span><span class="grow"></span>${up('data-butler')}${custom ? `<button class="btn ghost small" data-butler-reset>Standard</button>` : ''}</div></div>
     <div class="card stack"><h2>Kacheln</h2><p class="muted">Statt des Symbols ein eigenes Bild, z. B. ein Foto vom Hausarzt oder vom Auto.</p>
-      ${cache.tiles.map(t => `<div class="row imgrow"><span class="tileic">${tileImg(t) || IC[t.icon] || IC.sonst}</span><b class="grow">${esc(t.title)}</b>${up(`data-tile="${esc(t.key)}"`)}${tileImg(t) ? `<button class="btn ghost small" data-tile-reset="${esc(t.key)}">Symbol</button>` : ''}</div>`).join('')}</div>
+      ${cache.tiles.map(t => `<div class="row imgrow"><span class="tileic">${tileImg(t) || IC[t.icon] || IC.sonst}</span><b class="grow">${esc(t.title)}</b>${up(`data-tile="${esc(t.key)}"`)}${tileImg(t) ? `<button class="btn ghost small" data-tile-reset="${esc(t.key)}">Standard</button>` : ''}</div>`).join('')}</div>
     <div class="card stack"><h2>Personen</h2><p class="muted">Das Foto erscheint z. B. beim Danke sagen. Jeder kann sein Foto auch selbst unter „Ich“ ändern.</p>
       ${ppl.map(p => `<div class="row imgrow">${avatar(p.id, 44)}<b class="grow">${esc(p.display_name)}</b>${up(`data-person="${p.id}"`, 'Foto')}${p.avatar ? `<button class="btn ghost small" data-person-reset="${p.id}">Entfernen</button>` : ''}</div>`).join('')}</div>
     <a class="btn sec" href="#/admin/produkte">${IC.einkauf} Produktfotos ändern</a>
@@ -3443,7 +3539,7 @@ async function adminFeatures() {
       ${sw('call_buttons', 'Anrufknöpfe an jeder Anfrage', 'Helfer können Oma und Opa direkt anrufen, Oma und Opa ihren Helfer (wenn eine Nummer hinterlegt ist).')}
       <label class="f" for="tb">Bonuspunkte fürs Danke sagen</label>
       <div class="row"><input class="in-f" id="tb" type="number" min="0" max="100" step="1" value="${+setting('thanks_bonus', 5) || 0}" style="width:110px"><button class="btn sec small" data-bonus>Speichern</button></div>
-      <small class="muted">Einmal pro Aufgabe. 0 schaltet den Bonus aus. Es gilt die Enkelkinder-Regel unter „Punkte und Belohnungen“.</small>
+      <small class="muted">Einmal pro Aufgabe. 0 schaltet den Bonus aus.</small>
     </div>
     <div class="card stack"><h2>Startseite von Oma und Opa</h2>
       ${sw('today_line', '„Was steht heute an?“ anzeigen', 'Eine Zeile mit dem nächsten Termin (auch eigene Termine), wer heute kommt und welche Tabletten noch offen sind. Wo sie steht (oben, unter dem Notfall-Knopf oder unten), stellst du pro Person unter „Benutzer“ ein. Dort auch: Regenradar-Zeile, Radio-Knöpfe und Fotowand als Diashow.', false)}
@@ -3454,7 +3550,7 @@ async function adminFeatures() {
       ${sw('strong_pw', 'Sichere Passwörter verlangen', 'Für neue Passwörter: mindestens 10 Zeichen, Groß- und Kleinbuchstaben und eine Zahl oder ein Sonderzeichen. Bestehende Passwörter bleiben gültig.', false)}
     </div>
     <div class="card stack"><h2>Einladungen</h2>
-      ${num('invite_points', 'Punkte für eine Zusage', 5, 0, 50, 'Punkte', 'Einmal pro Einladung. Wer wieder absagt, verliert sie. Es gilt die Enkelkinder-Regel. Einladungen schaltest du unter „Kacheln und Felder“ ein (Kachel „Einladen“).')}
+      ${num('invite_points', 'Punkte für eine Zusage', 5, 0, 50, 'Punkte', 'Einmal pro Einladung. Wer wieder absagt, verliert sie. Einladungen schaltest du unter „Kacheln und Felder“ ein (Kachel „Einladen“).')}
     </div>
     <div class="card stack"><h2>Alte Aufgaben automatisch beenden</h2>
       ${num('expire_days', 'Tage nach der Fälligkeit', 3, 1, 60, 'Tage', 'Bei „Heute“, „Morgen“ und Datum zählt der Tag selbst, bei „Diese Woche“ der Sonntag (ab Freitag eingestellt: der Sonntag der Woche danach). Danach läuft eine Aufgabe ohne Punkte ab, der Auftraggeber bekommt Bescheid. Wer übernommen und nicht fertig gemeldet hat, wird vorher einmal erinnert.')}
@@ -3524,8 +3620,9 @@ async function latestApp() {
 async function adminVersions() {
   app().innerHTML = header('Geräte und Versionen', '#/admin') + `<main class="wrap" style="max-width:860px"><div class="card empty">Wird geladen …</div></main>` + tabs('admin');
   bindHeader();
-  const [newest, rows] = await Promise.all([latestApp(), q(sb.from('app_devices').select('*').order('seen_at', { ascending: false })).catch(() => null)]);
-  const libs = await Promise.all(LIBS.map(async ([pkg, label, cur]) => {
+  const [newest, rows, master] = await Promise.all([latestApp(), q(sb.from('app_devices').select('*').order('seen_at', { ascending: false })).catch(() => null), rpc('am_master').catch(() => false)]);
+  // Version 1.2: Bausteine (Bibliotheken) sieht nur der Master-Admin
+  const libs = !master ? [] : await Promise.all(LIBS.map(async ([pkg, label, cur]) => {
     let latest = null, dep = false; const c = cur();
     const reg = v => fetch('https://registry.npmjs.org/' + pkg.replace('/', '%2F') + '/' + v, { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
     try { const [l, mine] = await Promise.all([reg('latest'), c ? reg(c).catch(() => null) : null]); latest = l?.version || null; dep = !!mine?.deprecated; } catch { }
@@ -3543,14 +3640,14 @@ async function adminVersions() {
       `<div class="vtable">${rows.map(r => { const ok = !vNewer(newest, r.version); return `<div class="vrow ${old(r.seen_at) ? 'faded' : ''}">${avatar(r.profile_id, 34)}<span class="grow"><b>${esc(name(r.profile_id))}</b><br><small class="muted">${esc(r.label || 'Gerät')} · zuletzt ${esc(ago(r.seen_at))}</small></span>
         <span class="pill ${ok ? 'ok' : 'warn'}">${ok ? '✓ ' : ''}Version ${esc(r.version || '?')}</span></div>`; }).join('')}</div>`}
     </div>
-    <div class="card stack"><h2>Bausteine (Sicherheitsupdates)</h2>
+    ${master ? `<div class="card stack"><h2>Bausteine (Sicherheitsupdates) <small class="muted">nur für dich als Master sichtbar</small></h2>
       <p class="muted">Supabase hält seine Server selbst aktuell. Diese Bausteine stecken in der App bzw. in der Push-Funktion und werden mit jeder neuen Butler-Version geprüft.</p>
       <div class="vtable">${libs.map(l => { const a = amp(l); return `<div class="vrow"><span class="grow"><b>${esc(l.label)}</b><br><small class="muted">${esc(l.pkg)}</small></span>
         <span class="vnums"><small class="muted">eingebaut</small> <b>${esc(l.cur || '?')}</b><br><small class="muted">aktuell</small> <b>${esc(l.latest || '–')}</b></span>
         <span class="amp ${a[2]}" aria-hidden="true"><i></i><i></i><i></i></span><span class="pill ${a[0]}">${a[1]}</span></div>`; }).join('')}</div>
       <div class="amplegend"><span><span class="amp g"><i></i><i></i><i></i></span> aktuell</span><span><span class="amp y"><i></i><i></i><i></i></span> nicht die neueste, bekommt aber noch Sicherheitsupdates (sicher)</span><span><span class="amp r"><i></i><i></i><i></i></span> nicht mehr unterstützt – bitte bei der nächsten Version erneuern</span></div>
-      <small class="muted">Gelb heißt nicht, dass etwas kaputt ist. Claude prüft bei jeder neuen Version, ob ein Update nötig und sicher ist.</small>
-    </div></div></main>` + tabs('admin');
+      <small class="muted">Gelb heißt nicht, dass etwas kaputt ist. Bei jeder neuen Version wird geprüft, ob ein Update nötig und sicher ist.</small>
+    </div>` : ''}</div></main>` + tabs('admin');
   bindHeader();
 }
 
@@ -4331,6 +4428,8 @@ function publicPage(page) {
     'familie-neu': () => renderRegister(),
     bestaetigen: t => renderConfirm(t),
     beitreten: t => renderJoin(t),
+    'partner-anmelden': () => renderPartnerLogin(),
+    'partner-einladung': t => renderPartnerInvite(t),
     passwort: t => renderReset(t)
   })[page] || null;
 }
@@ -4377,12 +4476,12 @@ function renderLogin(more, codeArg) {
       <label class="f" for="u">Benutzername</label><input class="in-f" id="u" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       <label class="f" for="p">Passwort</label><div class="pwbox"><input class="in-f" id="p" type="password" autocomplete="current-password" required>${eyeBtn('p')}</div>
       <button class="btn wide" style="margin-top:18px">Anmelden</button>
-      ${more ? `<a class="btn ghost wide" style="margin-top:10px" href="#/">Abbrechen</a>` : ''}
+      ${more ? `<a class="btn ghost wide" style="margin-top:10px" href="#/">Abbrechen</a>` : `<p class="forgot"><a href="#/vergessen">Passwort oder Familien-ID vergessen?</a></p>`}
     </form>
-    ${more ? '' : `<div class="card stack loginmore">
-      <a href="#/vergessen">Passwort oder Familien-ID vergessen?</a>
-      <a href="#/familie-neu">Neue Familie anlegen</a>
-      <a href="demo/">Butler ausprobieren (Beispiel-Familie)</a></div>`}
+    ${more ? '' : `<div class="loginmore" role="navigation" aria-label="Weitere Möglichkeiten">
+      <a class="lm" href="#/familie-neu">${IC.home}<b>Neue Familie</b><small>anlegen</small></a>
+      <a class="lm" href="demo/">${IC.play}<b>Ausprobieren</b><small>Beispiel-Familie</small></a>
+      <a class="lm" href="#/partner-anmelden">${IC.key}<b>Partner</b><small>Bereich</small></a></div>`}
     </div></main>`;
   bindEyes($('#lf')); bindCode($('#lf'));
   if (code) $('#u').focus();
@@ -4584,7 +4683,7 @@ async function inviteSection(el, gs) {
     const b = e.target.closest('button'); if (!b) return;
     try {
       if (b.dataset.inv) return inviteDialog(b.dataset.inv, gs);
-      if ('famqr' in b.dataset) return qrDialog('Anmelden bei ' + (fam?.name || APPN), `Familien-ID <b>${esc(fam.code)}</b> ist schon eingetragen – nur noch Benutzername und Passwort.`, APP_URL() + '#/login/' + fam.code);
+      if ('famqr' in b.dataset) return qrDialog('Anmelden bei ' + (fam?.name || APPN), `Familien-ID <b>${esc(fam.code)}</b> ist schon eingetragen – nur noch Benutzername und Passwort.`, famUrl() + '#/login/' + fam.code);
       if (b.dataset.revoke) { if (!(await ask('Einladung zurückziehen?', 'Der Link funktioniert dann nicht mehr.', 'Zurückziehen', 'Abbrechen', true))) return; await rpc('invite_revoke', { p_id: +b.dataset.revoke }); toast('Zurückgezogen.'); return route(true); }
       if (b.dataset.renew) {
         const r = await rpc('invite_renew', { p_id: +b.dataset.renew });
@@ -4595,7 +4694,7 @@ async function inviteSection(el, gs) {
   };
 }
 function showInviteQR(nm, token) {
-  return qrDialog('Einladung für ' + nm, `${esc(nm)} scannt den Code mit der Handy-Kamera und legt ein Passwort fest.`, APP_URL() + '#/beitreten/' + token, 'Gilt 48 Stunden und nur einmal.');
+  return qrDialog('Einladung für ' + nm, `${esc(nm)} scannt den Code mit der Handy-Kamera und legt ein Passwort fest.`, famUrl() + '#/beitreten/' + token, 'Gilt 48 Stunden und nur einmal.');
 }
 function inviteDialog(via, gs) {
   const d = dialog(`<form method="dialog" id="ivf"><div class="db"><h2>${via === 'mail' ? 'Per E-Mail einladen' : 'Einladen per QR-Code'}</h2>
@@ -4624,34 +4723,59 @@ const PRIVAT = '00000000-0000-0000-0000-0000000000a1';
 const FST = { wartet: ['wartet auf Freigabe', 'warn'], aktiv: ['aktiv', 'ok'], unbestaetigt: ['E-Mail noch nicht bestätigt', ''], abgelehnt: ['abgelehnt', 'red'], gesperrt: ['gesperrt', 'red'] };
 async function renderMaster() {
   if (!(await rpc('am_master').catch(() => false))) { location.hash = '#/'; return; }
-  const [list, auto, key] = await Promise.all([rpc('master_families'), rpc('master_get_auto'), rpc('vapid_key')]);
+  const [list, auto, key, parts] = await Promise.all([rpc('master_families'), rpc('master_get_auto'), rpc('vapid_key'), rpc('master_partners')]);
+  // Version 1.2: übersichtlich mit Kacheln (Warten / Aktiv / Abgelehnt / Partner) und Suche
+  const groupsF = { wartet: f => f.status === 'wartet', aktiv: f => f.status === 'aktiv', aus: f => ['abgelehnt', 'gesperrt', 'unbestaetigt'].includes(f.status) };
+  const n = k => list.filter(groupsF[k]).length;
+  let view = masterView || (n('wartet') ? 'wartet' : 'aktiv');
+  const tile = (k, label, cnt, cls = '') => `<button class="mtile ${cls}" data-view="${k}" aria-pressed="${view === k}"><b>${cnt}</b><span>${label}</span></button>`;
   app().innerHTML = header('Master-Bereich', '#/profil') + `<main class="wrap" style="max-width:860px"><div class="stack">
-    <h1>Familien</h1>
-    <p class="muted">Hier siehst du nur die Liste der Familien – keine Aufgaben, Namen oder Fotos der Familien.</p>
-    <div class="card stack" id="mparts"><h2>Partner (Vertriebswege)</h2><p class="muted">Wird geladen …</p></div>
-    <div class="card stack"><label class="check"><input type="checkbox" id="auto" ${auto ? 'checked' : ''}> Neue Familien automatisch freigeben</label>
-      <small class="muted">Aus: Du bekommst bei jeder neuen Familie eine E-Mail und eine Mitteilung und entscheidest selbst.</small></div>
-    <div class="list">${list.map(f => `<div class="card stack"><div class="row between"><span><b>${esc(f.name)}</b> <small class="muted">${esc(f.code)}</small><br>
+    <h1>Master-Bereich</h1>
+    <div class="mtiles">${tile('wartet', 'Warten auf Freigabe', n('wartet'), n('wartet') ? 'warn' : '')}${tile('aktiv', 'Aktive Familien', n('aktiv'))}${tile('aus', 'Abgelehnt / gesperrt', n('aus'))}${tile('partner', 'Partner', parts.filter(p => p.slug !== 'privat').length)}</div>
+    <div id="mview"></div>
+    <details class="card msettings"><summary><b>Einstellungen</b> <small class="muted">automatisch freigeben, Benachrichtigungen</small></summary><div class="stack" style="margin-top:12px">
+      <label class="check"><input type="checkbox" id="auto" ${auto ? 'checked' : ''}> Neue private Familien automatisch freigeben</label>
+      <small class="muted">Aus: Du bekommst bei jeder neuen Familie eine E-Mail und eine Mitteilung und entscheidest selbst.</small>
+      <h2>Benachrichtigungen (für alle Familien)</h2>
+      ${key ? `<p class="muted">Eingerichtet. Nur neu erzeugen, wenn etwas schiefgegangen ist – danach müssen alle Geräte aller Familien Benachrichtigungen neu einschalten.</p>` : `<p>Einmal einrichten: Schlüsselpaar erzeugen und den geheimen Teil in Supabase eintragen (Anleitung).</p>`}
+      <button class="btn ${key ? 'ghost' : ''}" data-gen style="align-self:flex-start">${key ? 'Neues Schlüsselpaar erzeugen' : 'Schlüsselpaar erzeugen'}</button><div id="out"></div></div></details>
+  </div></main>`;
+  bindHeader();
+  const famRow = f => `<div class="card stack" data-fam="${f.id}"><div class="row between"><span><b>${esc(f.name)}</b> <small class="muted">${esc(f.code)}</small><br>
       <small class="muted">${f.partner_name && f.partner_id !== PRIVAT ? '<b>' + esc(f.partner_name) + '</b> · ' : ''}Admin: ${esc(f.admin_name || '–')} · ${esc(f.contact_email || '')} · ${f.members} ${f.members === 1 ? 'Person' : 'Personen'} · seit ${esc(fmtDate(f.created_at))}</small></span>
       <span class="pill ${FST[f.status]?.[1] || ''}">${esc(FST[f.status]?.[0] || f.status)}</span></div>
       <div class="row">${f.status === 'wartet' ? `<button class="btn small" data-dec="aktiv" data-id="${f.id}">Freigeben</button><button class="btn ghost small" data-dec="abgelehnt" data-id="${f.id}" data-n="${esc(f.name)}">Ablehnen</button>` : ''}
         ${f.status === 'aktiv' && !f.mine ? `<button class="btn ghost small" data-dec="gesperrt" data-id="${f.id}" data-n="${esc(f.name)}">Sperren</button>` : ''}
         ${['gesperrt', 'abgelehnt'].includes(f.status) ? `<button class="btn sec small" data-dec="aktiv" data-id="${f.id}">Freischalten</button>` : ''}
-        <button class="btn ghost small" data-mvp="${f.id}">Partner ändern</button></div></div>`).join('') || '<div class="card empty">Noch keine Familien.</div>'}</div>
-    <div class="card stack"><h2>Benachrichtigungen (für alle Familien)</h2>
-      ${key ? `<p class="muted">Eingerichtet. Nur neu erzeugen, wenn etwas schiefgegangen ist – danach müssen alle Geräte aller Familien Benachrichtigungen neu einschalten.</p>` : `<p>Einmal einrichten: Schlüsselpaar erzeugen und den geheimen Teil in Supabase eintragen (Anleitung).</p>`}
-      <button class="btn ${key ? 'ghost' : ''}" data-gen>${key ? 'Neues Schlüsselpaar erzeugen' : 'Schlüsselpaar erzeugen'}</button><div id="out"></div></div>
-  </div></main>`;
-  bindHeader();
-  masterPartners($('#mparts'), list).catch(err => { $('#mparts').innerHTML = `<h2>Partner</h2><p class="muted">${esc(err.message)}</p>`; });
+        ${['abgelehnt', 'unbestaetigt'].includes(f.status) && !f.mine ? `<button class="btn red small" data-del="${f.id}" data-n="${esc(f.name)}">${IC.trash} Löschen</button>` : ''}
+        <button class="btn ghost small" data-mvp="${f.id}">Partner ändern</button></div></div>`;
+  const draw = () => {
+    masterView = view;
+    app().querySelectorAll('.mtile').forEach(t => t.setAttribute('aria-pressed', t.dataset.view === view));
+    const box = $('#mview');
+    if (view === 'partner') { box.innerHTML = '<div class="card stack" id="mparts"></div>'; return masterPartners($('#mparts'), parts); }
+    const term = (masterTerm || '').trim().toLowerCase();
+    const rows = list.filter(groupsF[view]).filter(f => !term || [f.name, f.code, f.contact_email, f.admin_name, f.partner_name].some(x => String(x || '').toLowerCase().includes(term)));
+    box.innerHTML = `<div class="asearch">${IC.search || ''}<input class="in-f" id="msq" type="search" placeholder="Suchen: Name, Familien-ID, E-Mail, Partner" value="${esc(masterTerm || '')}"></div>
+      ${view === 'aus' && rows.some(f => ['abgelehnt', 'unbestaetigt'].includes(f.status)) ? '<p class="muted">Abgelehnte und nie bestätigte Familien kannst du endgültig löschen.</p>' : ''}
+      <div class="list">${rows.map(famRow).join('') || `<div class="card empty">${term ? 'Nichts gefunden.' : 'Keine Familien in diesem Bereich.'}</div>`}</div>`;
+    const sq = $('#msq');
+    sq.oninput = () => { masterTerm = sq.value; const p = sq.selectionStart; draw(); const s2 = $('#msq'); s2.focus(); s2.setSelectionRange(p, p); };
+  };
+  draw();
   $('#auto').onchange = async e => { try { await rpc('master_set_auto', { p_on: e.target.checked }); toast('Gespeichert.'); } catch (err) { fail(err); } };
   app().onclick = async e => {
     const b = e.target.closest('button'); if (!b || b.closest('#mparts')) return;
     try {
+      if (b.dataset.view) { view = b.dataset.view; masterTerm = ''; return draw(); }
+      if (b.dataset.del) {
+        if (!(await ask(b.dataset.n + ' endgültig löschen?', 'Die Familie und ihr Konto werden gelöscht (es gab keine Freigabe). Das lässt sich nicht rückgängig machen.', 'Löschen', 'Abbrechen', true))) return;
+        await rpc('family_delete', { p_family: b.dataset.del }); toast('Gelöscht.'); return route(true);
+      }
       if (b.dataset.mvp) {
-        const f = list.find(x => x.id === b.dataset.mvp), ps = await rpc('master_partners');
+        const f = list.find(x => x.id === b.dataset.mvp);
         const d = dialog(`<form method="dialog"><div class="db"><h2>${esc(f.name)}</h2><label class="f" for="mvs">Gehört zu</label>
-          <select class="in-f" id="mvs">${ps.map(p => `<option value="${p.id}" ${p.id === f.partner_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+          <select class="in-f" id="mvs">${parts.map(p => `<option value="${p.id}" ${p.id === f.partner_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
           <p class="muted">Der Partner kann die Familie dann freigeben, sperren und ihr Aussehen ändern. Aussehen und Rechtstexte des Partners gelten ab sofort.</p></div>
           <div class="df"><button class="btn ghost" value="0">Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`);
         d.querySelector('form').addEventListener('submit', async ev => {
@@ -4679,11 +4803,29 @@ async function renderMaster() {
     } catch (err) { fail(err); }
   };
 }
+let masterView = null, masterTerm = '';
 
 /* =====================================================================
    Version 1.1: Aussehen je Partner/Familie, Partner-Bereich, Rechtstexte und Zustimmung
    ===================================================================== */
-const CHANNEL = /^[a-z0-9-]{2,30}$/.test(window.BUTLER_CHANNEL || '') ? window.BUTLER_CHANNEL : '';
+// Version 1.2: Partner ohne eigenen Ordner – gemeinsame Adresse mit Kurznamen (…/butler/?p=kurzname)
+const SLUG_RE = /^[a-z0-9-]{2,30}$/;
+const FOLDER_CH = SLUG_RE.test(window.BUTLER_CHANNEL || '') ? window.BUTLER_CHANNEL : '';
+const CH_KEY = 'butler-channel';
+const CHANNEL = (() => {
+  if (FOLDER_CH) return FOLDER_CH;
+  const p = (new URLSearchParams(location.search).get('p') || '').toLowerCase();
+  if (SLUG_RE.test(p) && p !== 'privat') { store.set(CH_KEY, p); return p; }
+  // installierte App (startet ohne Kurznamen): zuletzt benutzte Partner-Seite; normale Hauptadresse im Browser: neutral
+  if (isStandaloneNow()) { const s = store.get(CH_KEY, ''); return SLUG_RE.test(s) ? s : ''; }
+  store.set(CH_KEY, '');
+  return '';
+})();
+function isStandaloneNow() { try { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch { return false; } }
+const ROOT = () => { let p = location.pathname.replace(/[^/]*$/, ''); if (FOLDER_CH) p = p.replace(new RegExp(FOLDER_CH + '/$'), ''); return location.origin + p; };
+const channelUrl = (slug, folder) => !slug || slug === 'privat' ? ROOT() : folder ? ROOT() + slug + '/' : ROOT() + '?p=' + encodeURIComponent(slug);
+// Adresse für Links und QR-Codes der aktiven Familie (Anmeldeseite ihres Partners)
+const famUrl = () => fam?.channel ? channelUrl(fam.channel, fam.folder) : APP_URL();
 const BRAND_KEY = 'butler-brand';
 const DEF_START = '©2027 Thomas Schröder';
 const fmtFull = d => d ? new Date(d).toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric', year: 'numeric' }) : '';
@@ -4702,26 +4844,77 @@ function applyBrand(d) {
   d = d && typeof d === 'object' ? d : {};
   brand = d;
   const r = document.documentElement.style;
-  ['--brand', '--deep', '--onb', '--tint', '--sig', '--bg', '--artbg'].forEach(v => r.removeProperty(v));
-  if (hexOk(d.brand)) {
-    const B = d.brand, A = hexOk(d.accent) ? d.accent : null;
-    r.setProperty('--brand', `light-dark(${B},${mixHex(B, '#ffffff', .45)})`);
-    r.setProperty('--deep', `light-dark(${mixHex(B, '#000000', .35)},${mixHex(B, '#000000', .25)})`);
-    r.setProperty('--onb', `light-dark(${lum(B) > .55 ? '#111111' : '#ffffff'},#06121F)`);
-    r.setProperty('--tint', `light-dark(${A ? mixHex(A, '#ffffff', .35) : mixHex(B, '#ffffff', .85)},${mixHex(B, '#000000', .55)})`);
-    r.setProperty('--artbg', `light-dark(${mixHex(A || B, '#ffffff', .8)},${mixHex(B, '#000000', .6)})`);
-    if (A) r.setProperty('--sig', `light-dark(${mixHex(A, '#000000', .25)},${A})`);
-    document.querySelector('meta[name=theme-color]')?.setAttribute('content', B);
+  ['--brand', '--deep', '--onb', '--tint', '--sig', '--bg', '--artbg', '--alt', '--card', '--line', '--ink', '--muted'].forEach(v => r.removeProperty(v));
+  // Version 1.2: eigene Farben färben die ganze App – auch Hintergrund, Karten, Ränder und Leiste, hell und dunkel
+  if (['brand', 'accent', 'bg', 'bg_dark'].some(k => hexOk(d[k]))) {
+    const P = brandPalette(d);
+    Object.entries(P.vars).forEach(([k, [l, dk]]) => r.setProperty(k, `light-dark(${l},${dk})`));
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', P.bgL);
   } else document.querySelector('meta[name=theme-color]')?.setAttribute('content', '#0B3B6F');
-  if (hexOk(d.bg)) r.setProperty('--bg', `light-dark(${d.bg},#0A1626)`);
   document.body.classList.toggle('f-rund', d.font === 'rund');
   document.body.classList.toggle('sq', d.shape === 'eckig');
   APPN = (d.app_name || '').trim() || 'Butler';
   document.title = APPN;
+  // Version 1.2: Name auf dem Startbildschirm (iPhone/iPad) und Butler-Symbol mit eingefärbtem Hintergrund
+  document.querySelector('meta[name=apple-mobile-web-app-title]')?.setAttribute('content', APPN);
+  if (!FOLDER_CH) tintIcon(['brand', 'accent', 'bg', 'bg_dark'].some(k => hexOk(d[k])) ? brandPalette(d).vars['--tint'][0] : null);
   if (!cache.settings?.butler_img) BUTLER = imgOk(d.figure) ? `<img class="bimg" src="${esc(d.figure)}" alt="">` : BUTLER_SVG;
   store.set(BRAND_KEY, d);
 }
-const logoHtml = () => imgOk(brand.logo) ? `<img class="blogo" src="${esc(brand.logo)}" alt="${esc(APPN)}">` : BUTLER;
+// Logo: im dunklen Modus die helle Version – ohne helle Version bekommt das Logo ein helles Feld
+const logoImg = (cls, d = brand) => imgOk(d.logo_dark) ? `<picture><source srcset="${esc(d.logo_dark)}" media="(prefers-color-scheme: dark)"><img class="${cls}" src="${esc(d.logo)}" alt="${esc(APPN)}"></picture>`
+  : `<img class="${cls} plate" src="${esc(d.logo)}" alt="${esc(APPN)}">`;
+const logoHtml = () => imgOk(brand.logo) ? logoImg('blogo') : BUTLER;
+// Name in der Kopfzeile nicht doppelt, wenn das Logo ihn schon zeigt
+const nameInLogo = () => imgOk(brand.logo) && !!brand.logo_name;
+// Butler-Symbol: der hellblaue Hintergrund (#DCE8F5) wird in der Partnerfarbe eingefärbt. Klappt etwas nicht, bleibt das Original.
+let tintDone = null;
+function tintIcon(color) {
+  const link = document.querySelector('link[rel=apple-touch-icon]'); if (!link) return;
+  if (!color || !hexOk(color)) { tintDone = null; link.setAttribute('href', 'apple-touch-icon.png'); return; }
+  if (tintDone === color) return; tintDone = color;
+  const im = new Image();
+  im.onload = () => {
+    try {
+      const c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
+      const x = c.getContext('2d'); x.drawImage(im, 0, 0);
+      const px = x.getImageData(0, 0, c.width, c.height), a = px.data;
+      const t = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16)), s = [220, 232, 245];
+      for (let i = 0; i < a.length; i += 4) {
+        const dist = Math.hypot(a[i] - s[0], a[i + 1] - s[1], a[i + 2] - s[2]);
+        const w = Math.max(0, 1 - dist / 70);
+        if (w > 0) for (let j = 0; j < 3; j++) a[i + j] = Math.round(a[i + j] + (t[j] - s[j]) * w);
+      }
+      x.putImageData(px, 0, 0);
+      if (tintDone === color) link.setAttribute('href', c.toDataURL('image/png'));
+    } catch { link.setAttribute('href', 'apple-touch-icon.png'); }
+  };
+  im.onerror = () => { tintDone = null; };
+  im.src = 'apple-touch-icon.png';
+}
+// Version 1.2: aus Haupt-, Akzent- und Hintergrundfarben die ganze Farbpalette ableiten (hell und dunkel)
+function brandPalette(d) {
+  const B = hexOk(d.brand) ? d.brand : '#0b3b6f', A = hexOk(d.accent) ? d.accent : null;
+  const L = hexOk(d.bg) ? d.bg : A ? mixHex(A, '#ffffff', .82) : mixHex(B, '#ffffff', .95);
+  const D = hexOk(d.bg_dark) ? d.bg_dark : mixHex(B, '#000000', .72);
+  const BD = A && lum(A) > .35 ? A : mixHex(B, '#ffffff', .5);             // Hauptfarbe im dunklen Modus (gut lesbar)
+  const inkL = lum(L) > .5 ? mixHex(B, '#000000', .72) : '#ffffff';
+  const vars = {
+    '--bg': [L, D],
+    '--alt': [mixHex(L, B, .06), mixHex(D, '#ffffff', .05)],
+    '--card': [lum(L) > .9 ? '#ffffff' : mixHex(L, '#ffffff', .6), mixHex(D, '#ffffff', .07)],
+    '--line': [mixHex(L, B, .2), mixHex(D, '#ffffff', .17)],
+    '--ink': [inkL, mixHex(A || '#ffffff', '#ffffff', .85)],
+    '--muted': [mixHex(inkL, L, .38), mixHex(D, '#ffffff', .64)],
+    '--brand': [B, BD],
+    '--deep': [mixHex(B, '#000000', .35), mixHex(D, '#ffffff', .1)],
+    '--onb': [lum(B) > .55 ? '#111111' : '#ffffff', lum(BD) > .5 ? mixHex(D, '#000000', .3) : '#ffffff'],
+    '--tint': [A ? mixHex(A, '#ffffff', .35) : mixHex(B, '#ffffff', .85), mixHex(D, BD, .16)],
+    '--artbg': [mixHex(A || B, '#ffffff', .78), mixHex(D, '#ffffff', .1)]
+  };
+  if (A) vars['--sig'] = [mixHex(A, '#000000', .3), A];
+  return { vars, bgL: L, bgD: D, B, BD };
+}
 // Aussehen der aktiven Familie laden (nach dem Anmelden / Wechseln)
 async function loadBrand(a) {
   try {
@@ -4729,7 +4922,7 @@ async function loadBrand(a) {
     if (fi) {
       applyBrand(fi.design || {});
       if (a) { const list = accounts().map(x => accKey(x) === accKey(a) ? { ...x, design: fi.design || {}, famName: fi.name || x.famName } : x); store.set(ACC_KEY, list); }
-      fam.channel = fi.channel || ''; fam.partner = fi.partner || '';
+      fam.channel = fi.channel || ''; fam.folder = !!fi.folder; fam.partner = fi.partner || '';
     }
   } catch (e) { console.warn('Aussehen', e); if (a?.design) applyBrand(a.design); }
 }
@@ -4754,7 +4947,7 @@ document.addEventListener('click', e => {
 async function brandPublic() {
   if (me) return;
   const ci = await loadChannel();
-  const f = app().querySelector('.hello .fig'); if (f && imgOk(brand.logo)) f.outerHTML = `<img class="hlogo" src="${esc(brand.logo)}" alt="${esc(APPN)}">`; else if (f) f.innerHTML = BUTLER;
+  const f = app().querySelector('.hello .fig'); if (f && imgOk(brand.logo)) f.outerHTML = logoImg('hlogo'); else if (f) f.innerHTML = BUTLER;
   app().querySelectorAll('[data-appn]').forEach(x => { x.textContent = APPN; });
   const w = app().querySelector('.center.stack');
   if (w && !w.querySelector('[data-legal]')) w.insertAdjacentHTML('beforeend', legalLinks(ci));
@@ -4821,15 +5014,15 @@ function renderConsent(p, k) {
   const big = isParent();
   document.body.classList.toggle('big', big);
   app().innerHTML = `<main class="wrap" style="max-width:720px"><div class="stack consent">
-    <div class="hello" style="justify-content:center;flex-direction:column;text-align:center">${imgOk(brand.logo) ? `<img class="hlogo" src="${esc(brand.logo)}" alt="${esc(APPN)}">` : `<span class="fig">${BUTLER}</span>`}
+    <div class="hello" style="justify-content:center;flex-direction:column;text-align:center">${imgOk(brand.logo) ? logoImg('hlogo') : `<span class="fig">${BUTLER}</span>`}
       <h1>${docs.some(d => d.again) ? 'Es gibt eine neue Fassung' : 'Bevor es losgeht'}</h1>
       <p class="muted">${docs.length ? 'Bitte einmal lesen und bestätigen.' : 'Eine kurze Frage zu Ihren Daten.'}</p></div>
     ${docs.map(d => `<div class="card stack"><h2>${KIND[d.kind]} <small class="muted">Version ${d.version} vom ${esc(fmtFull(d.date))}</small></h2>
       <div class="legalbox">${mdHtml(d.body)}</div>
       <label class="check"><input type="checkbox" data-doc="${d.id}"> ${d.kind === 'datenschutz' ? 'Ich habe die Datenschutzerklärung gelesen.' : 'Ich stimme den Nutzungsbedingungen zu.'}</label></div>`).join('')}
-    ${p.health ? `<div class="card stack"><h2>Gesundheitsangaben</h2>
-      <p>${esc(APPN)} kann Arzttermine, Medikamenten-Erinnerungen und Notfall-Meldungen speichern. Das sind Gesundheitsdaten. Dafür brauchen wir Ihre ausdrückliche Einwilligung.</p>
-      <p class="muted">Die Angaben sehen nur Personen Ihrer Familie. Sie können die Einwilligung jederzeit unter „${isParent() ? 'Einstellungen' : 'Ich'}“ widerrufen.</p>
+    ${p.health ? `<div class="card stack"><h2>Ihre Termine und Medikamente</h2>
+      <p>${esc(APPN)} speichert Ihre Arzttermine, Medikamenten-Erinnerungen und Notfall-Meldungen. Damit Ihre Helfer Sie dabei unterstützen können, sehen sie diese Angaben. Das sind Gesundheitsdaten – dafür brauchen wir Ihre ausdrückliche Einwilligung.</p>
+      <p class="muted">Ich erlaube, dass die Helfer meiner Familie meine Termine, Medikamente und Notfall-Meldungen sehen. Die Angaben sehen nur Personen Ihrer Familie. Sie können die Einwilligung jederzeit unter „Einstellungen“ widerrufen.</p>
       <div class="chips" data-group="hc"><button type="button" class="chip" data-v="1" aria-pressed="false">Ja, ich willige ein</button><button type="button" class="chip" data-v="0" aria-pressed="false">Nein</button></div></div>` : ''}
     <button class="btn wide" data-ok disabled>Weiter</button>
     <button class="btn ghost wide" data-no>Nicht einverstanden – abmelden</button>
@@ -4864,46 +5057,79 @@ async function consentCard(el) {
     const h = c.health;
     el.innerHTML = `<h2>Datenschutz</h2>
       ${(c.docs || []).map(d => `<div class="row between"><span><b>${KIND[d.kind]}</b><br><small class="muted">Version ${d.version} vom ${esc(fmtFull(d.date))}${d.accepted ? ' · bestätigt am ' + esc(fmtFull(d.accepted)) : ''}</small></span><button class="btn sec small" data-read="${d.kind}">Lesen</button></div>`).join('')}
-      ${c.health_asked || h ? `<label class="check"><input type="checkbox" id="hcx" ${h?.given ? 'checked' : ''}> Ich willige ein, dass Gesundheitsangaben (Arzttermine, Medikamente, Notfall) gespeichert werden.</label>
-        <small class="muted">${h ? (h.given ? 'Eingewilligt' : 'Nicht eingewilligt') + ' am ' + esc(fmtFull(h.at)) : 'Noch nicht beantwortet'}</small>` : ''}`;
-    el.onclick = e => { const b = e.target.closest('[data-read]'); if (b) { const d = c.docs.find(x => x.kind === b.dataset.read); showText(KIND[d.kind], d.body); } };
-    const x = el.querySelector('#hcx');
-    if (x) x.onchange = async () => { try { await rpc('consent_accept', { p_docs: [], p_health: x.checked }); toast(x.checked ? 'Einwilligung gespeichert.' : 'Einwilligung widerrufen.'); consentCard(el); } catch (err) { fail(err); } };
+      ${c.health_asked || h ? (h?.given
+        // Version 1.2: nach der Einwilligung nur eine ruhige Zeile – Ändern erst nach einem zweiten Tipp (nicht versehentlich)
+        ? `<div class="consentok"><span>${IC.tick} <b>Termine und Medikamente</b><br><small class="muted">Ihre Helfer dürfen sie sehen · eingewilligt am ${esc(fmtFull(h.at))}</small></span>
+            <details class="quiet"><summary>Ändern</summary><p class="muted">Ohne Einwilligung kann ${esc(APPN)} Arzttermine, Medikamente und Notfall-Meldungen nicht mehr für Ihre Helfer anzeigen.</p>
+            <button class="btn ghost small" data-hc="0">Einwilligung widerrufen</button></details></div>`
+        : `<p><b>Termine und Medikamente</b><br><small class="muted">${h ? 'Nicht eingewilligt am ' + esc(fmtFull(h.at)) : 'Noch nicht beantwortet'}. Mit Ihrer Einwilligung dürfen Ihre Helfer Ihre Termine, Medikamente und Notfall-Meldungen sehen.</small></p>
+            <button class="btn sec small" data-hc="1" style="align-self:flex-start">Ja, ich willige ein</button>`) : ''}`;
+    el.onclick = async e => {
+      const b = e.target.closest('[data-read]'); if (b) { const d = c.docs.find(x => x.kind === b.dataset.read); showText(KIND[d.kind], d.body); return; }
+      const hc = e.target.closest('[data-hc]'); if (!hc) return;
+      const yes = hc.dataset.hc === '1';
+      if (!yes && !(await ask('Einwilligung widerrufen?', 'Ihre Helfer sehen Ihre Termine und Medikamente dann nicht mehr.', 'Widerrufen', 'Abbrechen', true))) return;
+      try { await rpc('consent_accept', { p_docs: [], p_health: yes }); toast(yes ? 'Einwilligung gespeichert.' : 'Einwilligung widerrufen.'); consentCard(el); } catch (err) { fail(err); }
+    };
   } catch (err) { el.remove(); }
 }
 
 /* ---------- Aussehen bearbeiten (Partner-Vorlage oder einzelne Familie) ---------- */
+// Version 1.2: Hintergrund hell/dunkel, helles Logo, an jeder Farbe und jedem Bild ein Knopf „Standard“
+const DCOLS = [['brand', 'Hauptfarbe', '#0b3b6f', 'Knöpfe, Überschriften'], ['accent', 'Akzentfarbe', '#dce8f5', 'Zweite Knöpfe, Hinweise'],
+  ['bg', 'Hintergrund hell', '#ffffff', 'Ohne eigene Farbe: aus der Akzentfarbe'], ['bg_dark', 'Hintergrund dunkel', '#0a1626', 'Ohne eigene Farbe: aus der Hauptfarbe']];
+const DIMGS = [['logo', 'Logo', 'Oben in der Kopfzeile und auf der Anmeldeseite'], ['logo_dark', 'Logo für den dunklen Modus', 'Helle Version des Logos. Ohne eigenes Bild bekommt das Logo ein helles Feld.'],
+  ['figure', 'Butler-Figur', 'Ersetzt die Butler-Figur (z. B. bei Oma und Opa)'], ['start_img', 'Startbild', 'Erscheint kurz beim Öffnen der App']];
+function brandMini(o, dark) {
+  const P = brandPalette(o), i = dark ? 1 : 0, v = k => P.vars[k][i];
+  const rad = o.shape === 'eckig' ? '3px' : '12px', ff = o.font === 'rund' ? 'Nunito,sans-serif' : 'Inter,sans-serif';
+  const any = ['brand', 'accent', 'bg', 'bg_dark'].some(k => hexOk(o[k]));
+  const c = k => any ? v(k) : ({ '--bg': ['#ffffff', '#0A1626'], '--card': ['#ffffff', '#0F1E33'], '--line': ['#D5DDE6', '#24364F'], '--ink': ['#0E1B2C', '#E8EEF5'], '--muted': ['#4F5E70', '#9AAABD'], '--brand': ['#0B3B6F', '#4F8FD6'], '--onb': ['#ffffff', '#06121F'], '--tint': ['#DCE8F5', '#16304F'] })[k][i];
+  const logo = imgOk(o.logo) ? (dark && imgOk(o.logo_dark) ? `<img src="${esc(o.logo_dark)}" alt="">` : `<img src="${esc(o.logo)}" alt="" ${dark ? 'class="plate"' : ''}>`) : '';
+  return `<div class="mini" style="background:${c('--bg')};color:${c('--ink')};font-family:${ff}">
+    <div class="mh" style="border-bottom:1px solid ${c('--line')}">${logo}${o.logo_name && logo ? '' : `<b>${esc(o.app_name || 'Butler')}</b>`}</div>
+    <div class="mc" style="background:${c('--card')};border:1px solid ${c('--line')};border-radius:${rad}"><b>Einkaufen bei Aldi</b><small style="color:${c('--muted')}">von Agnes · Diese Woche</small>
+      <span class="mb"><span style="background:${c('--brand')};color:${c('--onb')};border-radius:${rad}">Übernehmen</span><span style="background:${c('--tint')};color:${c('--brand')};border-radius:${rad}">Später</span></span></div>
+    <div class="mn" style="background:${c('--card')};border-top:1px solid ${c('--line')}"><span style="color:${c('--brand')}">●</span><span style="color:${c('--muted')}">●</span><span style="color:${c('--muted')}">●</span></div>
+    <small class="ml">${dark ? 'Dunkler Modus' : 'Heller Modus'}</small></div>`;
+}
 function designDialog(title, d, onSave, hint) {
   d = { ...(d || {}) };
-  const imgs = [['logo', 'Logo', 'Oben in der Kopfzeile und auf dem Startbild'], ['figure', 'Butler-Figur', 'Ersetzt die Butler-Figur (z. B. bei Oma und Opa)'], ['start_img', 'Startbild', 'Erscheint kurz beim Öffnen der App']];
+  const colRow = ([k, l, def, s]) => `<div class="colpick" data-col="${k}"><input type="color" aria-label="${esc(l)}" value="${hexOk(d[k]) ? d[k] : def}">
+      <span class="grow"><b>${esc(l)}</b><br><small class="muted" data-st>${hexOk(d[k]) ? 'eigene Farbe' : 'Standard'} · ${esc(s)}</small></span>
+      <button type="button" class="btn ghost small" data-std ${hexOk(d[k]) ? '' : 'hidden'}>Standard</button></div>`;
+  const imgRow = ([k, l, s]) => `<label class="f">${l} <small class="muted">${s}</small></label><div class="imgpick" data-img="${k}">${imgOk(d[k]) ? `<img src="${esc(d[k])}" alt="">` : '<small class="muted">Standard</small>'}
+      <label class="btn sec small filebtn">Bild wählen<input type="file" accept="image/png,image/jpeg,image/webp" hidden></label><button type="button" class="btn ghost small" data-rm ${imgOk(d[k]) ? '' : 'hidden'}>Standard</button></div>`;
   const dlg = dialog(`<form method="dialog"><div class="db"><h2>${esc(title)}</h2>${hint ? `<p class="muted">${hint}</p>` : ''}
     <label class="f" for="dn">Name der App</label><input class="in-f" id="dn" maxlength="30" placeholder="Butler" value="${esc(d.app_name || '')}">
     <label class="f" for="dt">Text auf dem Startbild</label><input class="in-f" id="dt" maxlength="80" placeholder="${esc(DEF_START)}" value="${esc(d.start_text || '')}">
-    <label class="f">Farben</label><div class="colrow">
-      <label><input type="color" id="dcb" value="${hexOk(d.brand) ? d.brand : '#0b3b6f'}"> Hauptfarbe</label>
-      <label><input type="color" id="dca" value="${hexOk(d.accent) ? d.accent : '#dce8f5'}"> Akzent</label>
-      <label class="check" style="font-weight:400"><input type="checkbox" id="dcs" ${hexOk(d.brand) ? 'checked' : ''}> eigene Farben benutzen</label></div>
+    <label class="f">Farben</label><div class="stack colpicks">${DCOLS.map(colRow).join('')}</div>
     <label class="f">Schrift</label><div class="chips" data-group="df"><button type="button" class="chip" data-v="standard" aria-pressed="${d.font !== 'rund'}">Standard</button><button type="button" class="chip" data-v="rund" aria-pressed="${d.font === 'rund'}" style="font-family:Nunito">Rund</button></div>
     <label class="f">Ecken</label><div class="chips" data-group="ds"><button type="button" class="chip" data-v="rund" aria-pressed="${d.shape !== 'eckig'}">Abgerundet</button><button type="button" class="chip" data-v="eckig" aria-pressed="${d.shape === 'eckig'}" style="border-radius:3px">Eckig</button></div>
-    ${imgs.map(([k, l, s]) => `<label class="f">${l} <small class="muted">${s}</small></label><div class="imgpick" data-img="${k}">${imgOk(d[k]) ? `<img src="${esc(d[k])}" alt="">` : '<small class="muted">Standard</small>'}
-      <label class="btn sec small filebtn">Bild wählen<input type="file" accept="image/png,image/jpeg,image/webp" hidden></label>${imgOk(d[k]) ? '<button type="button" class="btn ghost small" data-rm>Entfernen</button>' : ''}</div>`).join('')}
-    <label class="f">Vorschau</label><div class="brandprev" id="dpv"></div>
+    ${DIMGS.map(imgRow).join('')}
+    <label class="check"><input type="checkbox" id="dln" ${d.logo_name ? 'checked' : ''}> Das Logo zeigt schon den Namen <small class="muted">(dann steht der Name oben nicht doppelt)</small></label>
+    <label class="f">Vorschau</label><div class="minis" id="dpv"></div>
     </div><div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`, x => bindChips(x));
   const collect = () => {
     const o = { app_name: $('#dn', dlg).value.trim(), start_text: $('#dt', dlg).value.trim(), font: chipVal(dlg, 'df') || 'standard', shape: chipVal(dlg, 'ds') || 'rund' };
-    if ($('#dcs', dlg).checked) { o.brand = $('#dcb', dlg).value; o.accent = $('#dca', dlg).value; }
-    imgs.forEach(([k]) => { if (imgOk(d[k])) o[k] = d[k]; });
+    DCOLS.forEach(([k]) => { if (hexOk(d[k])) o[k] = d[k]; });
+    DIMGS.forEach(([k]) => { if (imgOk(d[k])) o[k] = d[k]; });
+    if ($('#dln', dlg).checked && imgOk(d.logo)) o.logo_name = true;
     Object.keys(o).forEach(k => { if (o[k] === '' || (k === 'font' && o[k] === 'standard') || (k === 'shape' && o[k] === 'rund')) delete o[k]; });
     return o;
   };
-  const prev = () => {
-    const o = collect(), B = o.brand || '#0b3b6f', A = o.accent ? mixHex(o.accent, '#ffffff', .35) : '#dce8f5';
-    const rad = o.shape === 'eckig' ? '3px' : '12px', ff = o.font === 'rund' ? 'Nunito,sans-serif' : 'Inter,sans-serif';
-    $('#dpv', dlg).innerHTML = `<div class="bh" style="background:${B};color:${lum(B) > .55 ? '#111' : '#fff'};font-family:${ff}">${imgOk(o.logo) ? `<img src="${esc(o.logo)}" alt="">` : ''}${esc(o.app_name || 'Butler')}</div>
-      <div class="bb" style="font-family:${ff}"><span style="background:${B};color:${lum(B) > .55 ? '#111' : '#fff'};border-radius:${rad}">Übernehmen</span><span style="background:${A};color:${B};border-radius:${rad}">Später</span></div>`;
-  };
+  const prev = () => { const o = collect(); $('#dpv', dlg).innerHTML = brandMini(o, false) + brandMini(o, true); };
   prev();
-  dlg.addEventListener('input', prev); dlg.addEventListener('click', () => setTimeout(prev));
+  dlg.addEventListener('input', e => {
+    const c = e.target.closest('[data-col]');
+    if (c && e.target.type === 'color') {
+      d[c.dataset.col] = e.target.value;
+      $('[data-st]', c).textContent = 'eigene Farbe · ' + DCOLS.find(x => x[0] === c.dataset.col)[3];
+      $('[data-std]', c).hidden = false;
+    }
+    prev();
+  });
+  dlg.addEventListener('click', () => setTimeout(prev));
   dlg.addEventListener('change', async e => {
     const box = e.target.closest('[data-img]'); if (!box || e.target.type !== 'file') return;
     const f = e.target.files[0]; if (!f) return;
@@ -4912,14 +5138,23 @@ function designDialog(title, d, onSave, hint) {
       const u = await blobToDataURL(await shrinkImage(f, k === 'start_img' ? 900 : 512, true));
       if (u.length > 590000) throw new Error('Das Bild ist zu groß. Bitte ein kleineres Bild wählen.');
       d[k] = u; box.querySelector('img, small').outerHTML = `<img src="${esc(u)}" alt="">`;
-      if (!box.querySelector('[data-rm]')) box.insertAdjacentHTML('beforeend', '<button type="button" class="btn ghost small" data-rm>Entfernen</button>');
+      $('[data-rm]', box).hidden = false;
+      // breites Logo (Bild mit Schriftzug): Name oben automatisch nicht doppelt
+      if (k === 'logo') { const im = new Image(); im.onload = () => { if (im.width > im.height * 1.8) { $('#dln', dlg).checked = true; prev(); } }; im.src = u; }
+      e.target.value = '';
       prev();
     } catch (err) { fail(err); }
   });
   dlg.addEventListener('click', e => {
+    const std = e.target.closest('[data-std]');
+    if (std) {
+      const c = std.closest('[data-col]'), def = DCOLS.find(x => x[0] === c.dataset.col);
+      delete d[def[0]]; $('input', c).value = def[2]; $('[data-st]', c).textContent = 'Standard · ' + def[3]; std.hidden = true; prev(); return;
+    }
     const rm = e.target.closest('[data-rm]'); if (!rm) return;
     const box = rm.closest('[data-img]'); delete d[box.dataset.img];
-    box.querySelector('img').outerHTML = '<small class="muted">Standard</small>'; rm.remove(); prev();
+    box.querySelector('img')?.replaceWith(Object.assign(document.createElement('small'), { className: 'muted', textContent: 'Standard' }));
+    rm.hidden = true; prev();
   });
   dlg.querySelector('form').addEventListener('submit', async e => {
     if (e.submitter?.value !== '1') return;
@@ -4931,19 +5166,25 @@ function designDialog(title, d, onSave, hint) {
 
 /* ---------- Partner-Bereich (auch "Privat" für den Master) ---------- */
 const PST = { wartet: ['wartet auf Freigabe', 'warn'], aktiv: ['aktiv', 'ok'], unbestaetigt: ['E-Mail noch nicht bestätigt', ''], abgelehnt: ['abgelehnt', 'red'], gesperrt: ['gesperrt', 'red'] };
-const channelUrl = slug => new URL(slug === 'privat' ? './' : slug + '/', location.href.split('#')[0].replace(/[^/]*$/, '').replace(new RegExp('/' + CHANNEL + '/$'), '/')).href;
+
 async function renderPartner(slug) {
   const mine = await rpc('my_partners').catch(() => []);
+  const po = !!me?.partnerOnly;
+  const poCard = () => `<div class="card row between"><span class="muted">Angemeldet als ${esc(me.display_name)}</span><button class="btn ghost small" data-polog>Abmelden</button></div>`;
+  const bindPo = () => { const b = $('[data-polog]'); if (b) b.onclick = e => { e.stopPropagation(); logout(); }; };
   const pt0 = mine.find(x => x.slug === slug) || (!slug && mine.length === 1 ? mine[0] : null);
   if (!pt0) {
-    app().innerHTML = header('Partner-Bereich', '#/profil') + `<main class="wrap" style="max-width:860px"><div class="stack"><h1>Partner-Bereich</h1>
-      ${mine.length ? `<div class="list">${mine.map(m => `<a class="card row between" href="#/partner/${esc(m.slug)}" style="color:inherit;text-decoration:none"><b>${esc(m.name)}</b>${m.waiting ? `<span class="pill warn">${m.waiting} warten</span>` : ''}</a>`).join('')}</div>` : '<div class="card empty">Kein Zugriff.</div>'}</div></main>`;
-    return bindHeader();
+    app().innerHTML = header('Partner-Bereich', po ? null : '#/profil') + `<main class="wrap" style="max-width:860px"><div class="stack"><h1>Partner-Bereich</h1>
+      ${mine.length ? `<div class="list">${mine.map(m => `<a class="card row between" href="#/partner/${esc(m.slug)}" style="color:inherit;text-decoration:none"><b>${esc(m.name)}</b>${m.waiting ? `<span class="pill warn">${m.waiting} warten</span>` : ''}</a>`).join('')}</div>` : '<div class="card empty">Kein Zugriff.</div>'}
+      ${po ? poCard() : ''}</div></main>`;
+    bindHeader(); bindPo();
+    return;
   }
+  if (po) applyBrand(pt0.slug === 'privat' ? {} : (await rpc('partner_info', { p_partner: pt0.id }).catch(() => ({})))?.design || {});
   const [pt, list] = await Promise.all([rpc('partner_info', { p_partner: pt0.id }), rpc('partner_families', { p_partner: pt0.id })]);
   const isPriv = pt.slug === 'privat';
   const wait = list.filter(f => f.status === 'wartet'), rest = list.filter(f => f.status !== 'wartet');
-  const url = channelUrl(pt.slug);
+  const url = channelUrl(pt.slug, pt.folder);
   const doc = k => pt.docs?.[k];
   const famRow = f => `<div class="row between"><span><b>${esc(f.name)}</b> <small class="muted">${esc(f.code)}</small><br>
       <small class="muted">Admin: ${esc(f.admin_name || '–')} · ${esc(f.contact_email || '')} · ${f.members} ${f.members === 1 ? 'Person' : 'Personen'} · seit ${esc(fmtFull(f.created_at))}${Object.keys(f.design || {}).length ? ' · eigenes Aussehen' : ''}</small></span>
@@ -4951,8 +5192,9 @@ async function renderPartner(slug) {
     <div class="row">${f.status === 'wartet' ? `<button class="btn small" data-ok="${f.id}">Freigeben</button><button class="btn ghost small" data-dec="abgelehnt" data-id="${f.id}" data-n="${esc(f.name)}">Ablehnen</button>` : ''}
       ${f.status === 'aktiv' && !f.mine ? `<button class="btn ghost small" data-dec="gesperrt" data-id="${f.id}" data-n="${esc(f.name)}">Sperren</button>` : ''}
       ${['gesperrt', 'abgelehnt'].includes(f.status) ? `<button class="btn sec small" data-dec="aktiv" data-id="${f.id}">Freischalten</button>` : ''}
+      ${['abgelehnt', 'unbestaetigt'].includes(f.status) && !f.mine ? `<button class="btn red small" data-del="${f.id}" data-n="${esc(f.name)}">${IC.trash} Löschen</button>` : ''}
       ${f.status !== 'unbestaetigt' ? `<button class="btn ghost small" data-fd="${f.id}">Aussehen</button>` : ''}</div>`;
-  app().innerHTML = header(isPriv ? 'Privat' : pt.name, mine.length > 1 ? '#/partner' : '#/profil') + `<main class="wrap" style="max-width:860px"><div class="stack">
+  app().innerHTML = header(isPriv ? 'Privat' : pt.name, mine.length > 1 ? '#/partner' : po ? null : '#/profil') + `<main class="wrap" style="max-width:860px"><div class="stack">
     <h1>${isPriv ? 'Private Familien' : esc(pt.name)}</h1>
     <p class="muted">Hier siehst du nur die Liste deiner Familien – keine Aufgaben, Namen oder Fotos der Familien.</p>
     ${wait.length ? `<div class="card stack" style="border-color:var(--warn)"><h2>Warten auf Freigabe (${wait.length})</h2><div class="ptable2">${wait.map(f => `<div class="stack">${famRow(f)}</div>`).join('')}</div></div>` : ''}
@@ -4960,11 +5202,11 @@ async function renderPartner(slug) {
       <label class="check"><input type="checkbox" id="pauto" ${pt.auto_approve ? 'checked' : ''}> Neue Familien automatisch freigeben</label>
       <small class="muted">Aus: Du bekommst bei jeder neuen Familie eine E-Mail und eine Mitteilung und entscheidest selbst.</small></div>
     <div class="card stack"><h2>Anmeldeseite für neue Familien</h2>
-      ${isPriv || pt.folder ? `<p>Neue Familien melden sich hier an:</p><div class="code">${esc(url)}</div><div class="row"><button class="btn sec small" data-copy="${esc(url)}">Adresse kopieren</button><button class="btn sec small" data-qr="${esc(url)}">QR-Code</button></div>`
-      : `<p class="muted">Die eigene Adresse (Unterordner „${esc(pt.slug)}“) wird gerade eingerichtet.</p>`}</div>
+      <p>Neue Familien melden sich hier an – mit eurem Aussehen und euren Rechtstexten:</p><div class="code">${esc(url)}</div><div class="row"><button class="btn sec small" data-copy="${esc(url)}">Adresse kopieren</button><button class="btn sec small" data-qr="${esc(url)}">QR-Code</button></div>
+      <small class="muted">Auf dem Startbildschirm der Handys erscheint immer das ${esc('Butler')}-Symbol${isPriv ? '' : ' (auf iPhone und iPad mit eurem Namen und in eurer Farbe)'}.</small></div>
     <div class="card stack"><h2>Aussehen</h2>
       <p class="muted">Gilt für alle ${isPriv ? 'privaten ' : ''}Familien. Einzelne Familien kannst du oben unter „Aussehen“ anpassen.</p>
-      <div class="brandprev"><div class="bh" style="background:${hexOk(pt.design?.brand) ? pt.design.brand : '#0b3b6f'};color:${hexOk(pt.design?.brand) && lum(pt.design.brand) > .55 ? '#111' : '#fff'}">${imgOk(pt.design?.logo) ? `<img src="${esc(pt.design.logo)}" alt="">` : ''}${esc(pt.design?.app_name || 'Butler')}</div></div>
+      <div class="minis">${brandMini(pt.design || {}, false)}${brandMini(pt.design || {}, true)}</div>
       <button class="btn sec" data-design style="align-self:flex-start">Aussehen bearbeiten</button></div>
     <div class="card stack"><h2>Datenschutz und Nutzungsbedingungen</h2>
       <label class="check"><input type="checkbox" id="plegal" ${pt.legal_active ? 'checked' : ''}> Beim Öffnen der App zustimmen lassen</label>
@@ -4972,9 +5214,10 @@ async function renderPartner(slug) {
       ${['datenschutz', 'nutzung'].map(k => `<div class="row between"><span><b>${KIND[k]}</b><br><small class="muted">${doc(k) ? `Version ${doc(k).version} vom ${esc(fmtFull(doc(k).date))}` : 'noch kein Text'}</small></span>
         <span class="row" style="gap:6px">${doc(k) ? `<button class="btn ghost small" data-view="${k}">Ansehen</button>` : ''}<button class="btn sec small" data-edit="${k}">${doc(k) ? 'Ändern' : 'Text anlegen'}</button></span></div>`).join('')}
       <label class="check"><input type="checkbox" id="phealth" ${pt.health_consent ? 'checked' : ''}> Einwilligung für Gesundheitsangaben einmalig abfragen (Arzttermine, Medikamente, Notfall)</label>
-      <small class="muted">Empfohlen. Die Antwort wird mit Datum gespeichert; der Admin der Familie sieht, wer eingewilligt hat.</small></div>
+      <small class="muted">Empfohlen. Gefragt werden nur Oma und Opa (ob ihre Helfer diese Angaben sehen dürfen). Die Antwort wird mit Datum gespeichert; der Admin der Familie sieht, wer eingewilligt hat.</small></div>
+    ${po ? poCard() : ''}
   </div></main>`;
-  bindHeader();
+  bindHeader(); bindPo();
   const save = async (patch, msg = 'Gespeichert.') => { await rpc('partner_update', { p_partner: pt.id, p: patch }); toast(msg); };
   $('#pauto').onchange = e => save({ auto_approve: e.target.checked }).catch(err => { e.target.checked = !e.target.checked; fail(err); });
   $('#plegal').onchange = e => save({ legal_active: e.target.checked }).catch(err => { e.target.checked = !e.target.checked; fail(err); });
@@ -4982,6 +5225,10 @@ async function renderPartner(slug) {
   app().onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     try {
+      if (b.dataset.del) {
+        if (!(await ask(b.dataset.n + ' endgültig löschen?', 'Die Familie und ihr Konto werden gelöscht. Das lässt sich nicht rückgängig machen.', 'Löschen', 'Abbrechen', true))) return;
+        await rpc('family_delete', { p_family: b.dataset.del }); toast('Gelöscht.'); return route(true);
+      }
       if (b.dataset.ok) {
         const f = list.find(x => x.id === b.dataset.ok);
         await rpc('partner_decide', { p_family: f.id, p_status: 'aktiv', p_design: null });
@@ -5002,14 +5249,11 @@ async function renderPartner(slug) {
       if (b.dataset.view) return showText(KIND[b.dataset.view], doc(b.dataset.view).body);
       if (b.dataset.edit) return legalEditor(pt, b.dataset.edit);
       if (b.dataset.copy) return navigator.clipboard.writeText(b.dataset.copy).then(() => toast('Kopiert.'));
-      if (b.dataset.qr) return qrDialog(b.dataset.qr, 'Neue Familie anlegen', 'QR-Code mit dem Handy scannen.');
+      if (b.dataset.qr) return qrDialog('Neue Familie anlegen', 'QR-Code mit dem Handy scannen.', b.dataset.qr, esc(b.dataset.qr));
     } catch (err) { fail(err); }
   };
 }
-async function qrDialog(url, title, sub) {
-  const svg = await qrSvg(url);
-  dialog(`<form method="dialog"><div class="db center stack"><h2>${esc(title)}</h2><p class="muted">${esc(sub)}</p><div style="max-width:260px;margin:0 auto">${svg}</div><div class="code">${esc(url)}</div></div><div class="df"><button class="btn" value="0">Schließen</button></div></form>`);
-}
+
 async function legalEditor(pt, kind) {
   const cur = pt.docs?.[kind];
   const d = dialog(`<form method="dialog"><div class="db"><h2>${KIND[kind]}</h2>
@@ -5039,16 +5283,24 @@ async function legalEditor(pt, kind) {
 }
 
 /* ---------- Master: Partner verwalten ---------- */
-async function masterPartners(el, fams) {
-  const ps = await rpc('master_partners');
-  el.innerHTML = `<h2>Partner (Vertriebswege)</h2>
-    <p class="muted">Partner geben ihre eigenen Familien frei und pflegen ihr Aussehen und ihre Rechtstexte. Sie sehen keine Familiendaten.</p>
-    <div class="ptable2">${ps.map(p => `<div class="stack"><div class="row between"><span><b>${esc(p.name)}</b> <small class="muted">${p.slug === 'privat' ? 'Hauptadresse' : '/' + esc(p.slug) + (p.folder ? '' : ' (Unterordner fehlt noch)')}</small><br>
-      <small class="muted">${p.families} Familien${p.waiting ? ` · <b>${p.waiting} warten</b>` : ''}${p.slug !== 'privat' ? ' · Partner-Admins: ' + (p.admins.length ? p.admins.map(esc).join(', ') : 'noch keine') : ''}</small></span>
-      ${p.status === 'gesperrt' ? '<span class="pill red">gesperrt</span>' : ''}</div>
-      <div class="row"><a class="btn sec small" href="#/partner/${esc(p.slug)}">Öffnen</a>${p.slug !== 'privat' ? `<button class="btn ghost small" data-pe="${p.id}">Bearbeiten</button>
-        <button class="btn ghost small" data-ps="${p.id}" data-st="${p.status === 'aktiv' ? 'gesperrt' : 'aktiv'}" data-n="${esc(p.name)}">${p.status === 'aktiv' ? 'Sperren' : 'Freischalten'}</button>` : ''}</div></div>`).join('')}</div>
-    <button class="btn sec" data-pnew style="align-self:flex-start">Neuer Partner</button>`;
+// Version 1.2: Partner komplett hier anlegen (ohne eigenen Ordner), Partner-Admins per E-Mail einladen
+async function masterPartners(el, ps) {
+  ps = ps || await rpc('master_partners');
+  const others = ps.filter(p => p.slug !== 'privat'), priv = ps.find(p => p.slug === 'privat');
+  el.innerHTML = `<div class="row between"><h2>Partner</h2><button class="btn" data-pnew>${IC.plus || '+'} Neuer Partner</button></div>
+    <p class="muted">Partner (z. B. eine Genossenschaft) geben ihre eigenen Familien frei und pflegen Aussehen und Rechtstexte. Sie sehen keine Familiendaten.</p>
+    <div class="ptable2">${others.map(p => `<div class="stack pcard">
+      <div class="row between"><span><b>${esc(p.name)}</b>${p.status === 'gesperrt' ? ' <span class="pill red">gesperrt</span>' : ''}<br>
+        <small class="muted">${p.families} ${p.families === 1 ? 'Familie' : 'Familien'}${p.waiting ? ` · <b>${p.waiting} warten</b>` : ''}</small></span>
+        <a class="btn sec small" href="#/partner/${esc(p.slug)}">Partner-Bereich öffnen</a></div>
+      <div class="padm"><b>Partner-Admins</b>
+        ${p.admins.map(m => `<div class="row between"><span>${esc(m)}</span><button class="btn ghost small" data-rmadm="${esc(m)}" data-pid="${p.id}">Entfernen</button></div>`).join('')}
+        ${p.invited.map(m => `<div class="row between"><span>${esc(m)} <span class="pill warn">eingeladen</span></span><span class="row" style="gap:6px"><button class="btn ghost small" data-reinv="${esc(m)}" data-pid="${p.id}">Nochmal schicken</button><button class="btn ghost small" data-uninv="${esc(m)}" data-pid="${p.id}">Zurückziehen</button></span></div>`).join('')}
+        ${!p.admins.length && !p.invited.length ? '<p class="muted" style="margin:4px 0">Noch niemand. Ohne Partner-Admin landen neue Familien dieses Partners bei dir.</p>' : ''}
+        <button class="btn sec small" data-inv="${p.id}" style="align-self:flex-start">${IC.mail || ''} Partner-Admin einladen</button></div>
+      <div class="row"><small class="muted grow">Anmeldeseite: ${esc(channelUrl(p.slug, p.folder))}</small><button class="btn ghost small" data-pe="${p.id}">Name ändern</button>
+        <button class="btn ghost small" data-ps="${p.id}" data-st="${p.status === 'aktiv' ? 'gesperrt' : 'aktiv'}" data-n="${esc(p.name)}">${p.status === 'aktiv' ? 'Sperren' : 'Freischalten'}</button></div></div>`).join('') || '<p class="muted">Noch keine Partner.</p>'}</div>
+    ${priv ? `<div class="row between"><span><b>Privat</b> <small class="muted">· Familien über die Hauptadresse, die gibst du frei · ${priv.families} Familien</small></span><a class="btn ghost small" href="#/partner/privat">Öffnen</a></div>` : ''}`;
   el.onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     try {
@@ -5056,30 +5308,51 @@ async function masterPartners(el, fams) {
         if (b.dataset.st === 'gesperrt' && !(await ask(b.dataset.n + ' sperren?', 'Die Partner-Admins kommen nicht mehr in ihren Bereich, und über ihre Seite können keine neuen Familien mehr entstehen. Die Familien selbst laufen weiter.', 'Sperren', 'Abbrechen', true))) return;
         await rpc('master_partner_status', { p_id: b.dataset.ps, p_status: b.dataset.st }); toast('Gespeichert.'); return route(true);
       }
-      if (b.dataset.pe || 'pnew' in b.dataset) partnerDialog(ps.find(x => x.id === b.dataset.pe));
+      if (b.dataset.pe || 'pnew' in b.dataset) return partnerDialog(ps.find(x => x.id === b.dataset.pe));
+      if (b.dataset.inv) return partnerInviteDialog(ps.find(x => x.id === b.dataset.inv));
+      if (b.dataset.reinv) { await rpc('master_partner_invite', { p_partner: b.dataset.pid, p_email: b.dataset.reinv, p_name: '' }); toast('Einladung nochmal verschickt.'); return route(true); }
+      if (b.dataset.uninv) { await rpc('master_partner_invite_revoke', { p_partner: b.dataset.pid, p_email: b.dataset.uninv }); toast('Einladung zurückgezogen.'); return route(true); }
+      if (b.dataset.rmadm) {
+        if (!(await ask(b.dataset.rmadm + ' entfernen?', 'Die Person kommt dann nicht mehr in den Partner-Bereich.', 'Entfernen', 'Abbrechen', true))) return;
+        await rpc('master_partner_admin', { p_partner: b.dataset.pid, p_email: b.dataset.rmadm, p_add: false }); toast('Entfernt.'); return route(true);
+      }
     } catch (err) { fail(err); }
   };
+}
+function partnerInviteDialog(p) {
+  const d = dialog(`<form method="dialog"><div class="db"><h2>Partner-Admin einladen</h2>
+    <p class="muted">Für <b>${esc(p.name)}</b>. Die Person bekommt eine E-Mail, legt ein Passwort fest und meldet sich dann mit E-Mail und Passwort an – ohne eigene Familie. Sie sieht nur den Partner-Bereich (Familien freigeben, Aussehen, Rechtstexte).</p>
+    <label class="f" for="pin">Name <small class="muted">(für die Anrede, freiwillig)</small></label><input class="in-f" id="pin" maxlength="60">
+    <label class="f" for="pim">E-Mail</label><input class="in-f" id="pim" type="email" required autocomplete="off">
+    <small class="muted">Hat die Person schon ein ${esc(APPN === 'Butler' ? 'Butler' : APPN)}-Konto mit dieser E-Mail, wird sie sofort Partner-Admin und bekommt nur eine kurze Info.</small>
+    </div><div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Einladung schicken</button></div></form>`);
+  d.querySelector('form').addEventListener('submit', async e => {
+    if (e.submitter?.value !== '1') return;
+    e.preventDefault();
+    try {
+      const r = await rpc('master_partner_invite', { p_partner: p.id, p_email: $('#pim', d).value.trim(), p_name: $('#pin', d).value.trim() });
+      d.close(); toast(r === 'hinzugefuegt' ? 'Konto gefunden: Die Person ist jetzt Partner-Admin.' : 'Einladung verschickt (gilt 7 Tage).'); route(true);
+    } catch (err) { fail(err); }
+  });
 }
 function partnerDialog(p) {
   const d = dialog(`<form method="dialog"><div class="db"><h2>${p ? esc(p.name) : 'Neuer Partner'}</h2>
     <label class="f" for="pn">Name</label><input class="in-f" id="pn" required maxlength="60" value="${esc(p?.name || '')}" placeholder="z. B. Muster-Genossenschaft">
-    <label class="f" for="psl">Kurzname <small class="muted">(Unterordner der Adresse, nur a–z, 0–9, Strich)</small></label><input class="in-f" id="psl" required pattern="[a-z0-9\\-]{2,30}" value="${esc(p?.slug || '')}" placeholder="z. B. genossenschaft" autocapitalize="none">
-    <label class="check"><input type="checkbox" id="pf" ${p?.folder ? 'checked' : ''}> Unterordner ist eingerichtet (eigenes App-Symbol, Links in E-Mails)</label>
-    ${p ? `<label class="f">Partner-Admins</label>${p.admins.map(m => `<div class="row between"><span>${esc(m)}</span><button type="button" class="btn ghost small" data-rmadm="${esc(m)}">Entfernen</button></div>`).join('') || '<p class="muted">Noch keine.</p>'}
-      <div class="row"><input class="in-f grow" id="pam" type="email" placeholder="E-Mail eines Butler-Kontos"><button type="button" class="btn sec" data-addadm>Hinzufügen</button></div>
-      <small class="muted">Die Person braucht schon ein Butler-Konto mit dieser E-Mail (z. B. Admin einer eigenen Familie).</small>` : ''}
+    <label class="f" for="psl">Kurzname <small class="muted">(für die Adresse, nur a–z, 0–9, Strich)</small></label><input class="in-f" id="psl" required pattern="[a-z0-9\\-]{2,30}" value="${esc(p?.slug || '')}" placeholder="z. B. lindenhof" autocapitalize="none" ${p?.folder ? 'readonly' : ''}>
+    <p class="muted">Anmeldeseite für neue Familien: <b id="purl">${esc(channelUrl(p?.slug || 'kurzname', p?.folder))}</b><br>Mehr ist nicht nötig – die Seite gibt es sofort. Aussehen und Rechtstexte stellst du danach im Partner-Bereich ein.</p>
+    ${p ? '' : '<p class="muted">Danach: <b>Partner-Admin einladen</b>, damit der Partner seine Familien selbst freigibt.</p>'}
     </div><div class="df"><button class="btn ghost" value="0" formnovalidate>Abbrechen</button><button class="btn" value="1">Speichern</button></div></form>`);
-  d.addEventListener('click', async e => {
-    try {
-      if (e.target.closest('[data-addadm]')) { await rpc('master_partner_admin', { p_partner: p.id, p_email: $('#pam', d).value.trim(), p_add: true }); d.close(); toast('Hinzugefügt.'); route(true); }
-      const r = e.target.closest('[data-rmadm]');
-      if (r) { await rpc('master_partner_admin', { p_partner: p.id, p_email: r.dataset.rmadm, p_add: false }); d.close(); toast('Entfernt.'); route(true); }
-    } catch (err) { fail(err); }
-  });
+  const sl = $('#psl', d), pn = $('#pn', d);
+  const upd = () => { $('#purl', d).textContent = channelUrl(sl.value.trim().toLowerCase() || 'kurzname', p?.folder); };
+  pn.addEventListener('input', () => { if (!p && !sl.dataset.touched) { sl.value = pn.value.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30); upd(); } });
+  sl.addEventListener('input', () => { sl.dataset.touched = 1; upd(); });
   d.querySelector('form').addEventListener('submit', async e => {
     if (e.submitter?.value !== '1') return;
     e.preventDefault();
-    try { await rpc('master_partner_save', { p_id: p?.id || null, p_slug: $('#psl', d).value.trim().toLowerCase(), p_name: $('#pn', d).value.trim(), p_folder: $('#pf', d).checked }); d.close(); toast('Gespeichert.'); route(true); } catch (err) { fail(err); }
+    try {
+      await rpc('master_partner_save', { p_id: p?.id || null, p_slug: sl.value.trim().toLowerCase(), p_name: pn.value.trim(), p_folder: null });
+      d.close(); toast(p ? 'Gespeichert.' : 'Partner angelegt. Jetzt einen Partner-Admin einladen.'); masterView = 'partner'; route(true);
+    } catch (err) { fail(err); }
   });
 }
 
@@ -5098,8 +5371,8 @@ async function adminSecurity() {
   try {
     const [hs, ppl] = await Promise.all([rpc('health_status'), people()]);
     const by = Object.fromEntries(hs.map(h => [h.profile_id, h]));
-    $('#shealth').innerHTML = `<h2>Einwilligung Gesundheitsangaben</h2><p class="muted">Arzttermine, Medikamente und Notfall sind Gesundheitsdaten. Jede Person entscheidet selbst (beim ersten Öffnen, später unter „Ich“ bzw. „Einstellungen“).</p>
-      ${Object.values(ppl).map(p => `<div class="row between"><span>${esc(p.display_name)}</span><span class="pill ${by[p.id] ? (by[p.id].given ? 'ok' : 'red') : ''}">${by[p.id] ? (by[p.id].given ? 'eingewilligt' : 'nicht eingewilligt') + ' · ' + esc(fmtFull(by[p.id].decided_at)) : 'noch offen'}</span></div>`).join('')}`;
+    $('#shealth').innerHTML = `<h2>Einwilligung Gesundheitsangaben</h2><p class="muted">Arzttermine, Medikamente und Notfall sind Gesundheitsdaten von Oma und Opa. Sie entscheiden selbst (beim ersten Öffnen, später unter „Einstellungen“), ob die Helfer diese Angaben sehen dürfen. Helfer werden nicht gefragt.</p>
+      ${Object.values(ppl).filter(p => p.role === 'eltern').map(p => `<div class="row between"><span>${esc(p.display_name)}</span><span class="pill ${by[p.id] ? (by[p.id].given ? 'ok' : 'red') : ''}">${by[p.id] ? (by[p.id].given ? 'eingewilligt' : 'nicht eingewilligt') + ' · ' + esc(fmtFull(by[p.id].decided_at)) : 'noch offen'}</span></div>`).join('')}`;
   } catch (err) { $('#shealth').innerHTML = `<h2>Einwilligung Gesundheitsangaben</h2><p class="muted">${esc(err.message)}</p>`; }
 }
 

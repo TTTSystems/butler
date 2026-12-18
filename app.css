@@ -709,8 +709,13 @@ body.speaking .totop{display:none}
 .code-in{font:700 1.5em/1.2 'Space Grotesk',ui-monospace,monospace;letter-spacing:.3em;text-transform:uppercase}
 .code-big{display:inline-block;font:700 2.2em/1.2 'Space Grotesk',ui-monospace,monospace;letter-spacing:.25em;color:var(--brand)}
 .code-small{font-family:'Space Grotesk',ui-monospace,monospace;letter-spacing:.12em}
-.loginmore{gap:10px;text-align:center}
-.loginmore a{font-weight:600}
+.loginmore{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:10px}
+.loginmore .lm{display:flex;flex-direction:column;align-items:center;gap:2px;padding:12px 6px;border:1.5px solid var(--line);border-radius:var(--r);background:var(--card);color:var(--ink);text-decoration:none;text-align:center;min-height:44px;line-height:1.2}
+.loginmore .lm svg{width:24px;height:24px;color:var(--brand);margin-bottom:4px}
+.loginmore .lm b{font-size:15px}
+.loginmore .lm small{font-size:13px;color:var(--muted)}
+.loginmore .lm:hover{border-color:var(--brand)}
+.forgot{text-align:center;margin:12px 0 0;font-size:.92em}
 .qrbox{width:min(260px,70vw);margin:10px auto;background:#fff;border-radius:14px;padding:8px}
 .qrbox svg{width:100%;height:auto;display:block}
 
@@ -718,7 +723,7 @@ body.speaking .totop{display:none}
 body.f-rund{--hf:Nunito,"Segoe UI",Arial,sans-serif;--bf:Nunito,"Segoe UI",Arial,sans-serif}
 body.f-rund h1,body.f-rund h2,body.f-rund h3{letter-spacing:0;font-weight:800}
 body.sq{--r:3px}
-body.sq :is(.btn,.chip,.card,.tile,.tile .ic,.iconbtn,.in-f,select,textarea,.req .ic,dialog,.toast,.qty button,.score,.who button,.code,.sos,.medcard,.checkin,.hint,.docic,.reward .ic,.card.confirm .ic,.newbar,.asearch input){border-radius:3px}
+body.sq :is(.btn,.chip,.card,.tile,.tile .ic,.iconbtn,.in-f,select,textarea,.req .ic,dialog,.toast,.qty button,.score,.who button,.code,.sos,.medcard,.checkin,.hint,.docic,.reward .ic,.card.confirm .ic,.newbar,.asearch input,.lm,.mtile,.ckline){border-radius:3px}
 .top .logo img.blogo{width:100%;height:100%;object-fit:contain}
 .splash .fig img.bimg{width:100%;height:100%;object-fit:contain}
 .splash .sl{max-width:70vw;max-height:120px;object-fit:contain}
@@ -745,3 +750,49 @@ textarea.legaled{min-height:50vh;font:14px/1.45 ui-monospace,Menlo,monospace}
 .hello img.hlogo{max-width:min(320px,80vw);max-height:96px;object-fit:contain;margin-bottom:6px}
 .top .logo:has(img.blogo){width:auto;max-width:120px}
 .top .logo img.blogo{height:40px;width:auto;max-width:120px}
+/* Version 1.2: Check-in-Zeile bei den Helfern */
+.ckline{display:flex;align-items:center;gap:10px;padding:6px 6px 6px 12px;border-radius:12px;margin:0 0 10px;background:var(--alt);border:1px solid var(--line);min-height:44px;font-size:.95em}
+.ckline.ok{background:var(--okbg);border-color:color-mix(in srgb,var(--ok) 30%,var(--line))}
+.ckline.late{background:var(--warnbg);border-color:color-mix(in srgb,var(--warn) 40%,var(--line))}
+.ckline .e{font-size:20px;line-height:1;flex:none}
+.ckline .t{flex:1;line-height:1.3}
+.ckline .t small{display:block;color:var(--muted);font-size:.85em}
+.xbtn{flex:none;width:40px;height:40px;border:0;background:transparent;color:var(--muted);font-size:24px;line-height:1;border-radius:10px}
+.xbtn:hover{background:var(--tint)}
+.vh{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* Version 1.2: Logo im dunklen Modus auf hellem Feld (wenn keine helle Version hinterlegt ist) */
+@media (prefers-color-scheme:dark){img.plate{background:#F7F3EC;padding:3px 6px;border-radius:8px}}
+.mini img.plate{background:#F7F3EC;padding:2px 4px;border-radius:6px}
+/* Version 1.2: Farben mit Knopf „Standard“ und Vorschau hell/dunkel */
+.colpick{display:flex;align-items:center;gap:12px}
+.colpick input[type=color]{width:52px;height:44px;border:1px solid var(--line);border-radius:8px;padding:2px;background:var(--card);flex:none}
+.colpick b{font-size:.95em}
+.minis{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mini{border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:13px;display:flex;flex-direction:column}
+.mini .mh{display:flex;align-items:center;gap:8px;padding:8px 10px;min-height:44px}
+.mini .mh img{height:26px;max-width:110px;object-fit:contain}
+.mini .mc{margin:10px;padding:8px 10px;display:flex;flex-direction:column;gap:4px}
+.mini .mb{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.mini .mb span{padding:5px 9px;font-weight:600;font-size:12px}
+.mini .mn{display:flex;justify-content:space-around;padding:6px;margin-top:auto}
+.mini .ml{text-align:center;padding:4px;opacity:.7;font-size:11px}
+@media (max-width:420px){.minis{grid-template-columns:1fr}}
+/* Version 1.2: Einwilligung nach dem Zustimmen dezent */
+.consentok{display:flex;flex-direction:column;gap:6px}
+.consentok>span svg{width:18px;height:18px;display:inline-block;vertical-align:-3px;color:var(--ok)}
+details.quiet>summary{cursor:pointer;color:var(--muted);font-size:.9em;text-decoration:underline;list-style:none;display:inline-block;padding:6px 0}
+details.quiet>summary::-webkit-details-marker{display:none}
+/* Version 1.2: Master-Bereich mit Kacheln */
+.mtiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.mtile{border:1.5px solid var(--line);background:var(--card);border-radius:var(--r);padding:12px 10px;display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;min-height:76px;box-shadow:var(--shadow)}
+.mtile b{font-family:var(--hf);font-size:28px;line-height:1}
+.mtile span{font-size:14px;color:var(--muted);line-height:1.2}
+.mtile.warn b{color:var(--warn)}
+.mtile[aria-pressed=true]{border-color:var(--brand);box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 30%,transparent)}
+@media (max-width:560px){.mtiles{grid-template-columns:1fr 1fr}}
+.pcard{border:1px solid var(--line);border-radius:12px;padding:12px}
+.ptable2{display:flex;flex-direction:column;gap:12px}
+.padm{display:flex;flex-direction:column;gap:6px;background:var(--alt);border-radius:10px;padding:10px}
+.msettings>summary{cursor:pointer;list-style:none}
+.msettings>summary::-webkit-details-marker{display:none}
+.pcard .row{border-top:0;padding:0}
