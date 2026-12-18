@@ -7,7 +7,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = () => $('#app');
 const ACC_KEY = 'butler-accounts', ACTIVE_KEY = 'butler-active', FAM_KEY = 'butler-family-code';
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 const APP_URL = () => location.origin + location.pathname.replace(/index\.html$/, '');
 
 const TYPES = {
@@ -4723,7 +4723,10 @@ const PRIVAT = '00000000-0000-0000-0000-0000000000a1';
 const FST = { wartet: ['wartet auf Freigabe', 'warn'], aktiv: ['aktiv', 'ok'], unbestaetigt: ['E-Mail noch nicht bestätigt', ''], abgelehnt: ['abgelehnt', 'red'], gesperrt: ['gesperrt', 'red'] };
 async function renderMaster() {
   if (!(await rpc('am_master').catch(() => false))) { location.hash = '#/'; return; }
-  const [list, auto, key, parts] = await Promise.all([rpc('master_families'), rpc('master_get_auto'), rpc('vapid_key'), rpc('master_partners')]);
+  const [list, auto, key, parts, actRows] = await Promise.all([rpc('master_families'), rpc('master_get_auto'), rpc('vapid_key'), rpc('master_partners'), rpc('master_activity').catch(() => [])]);
+  // Version 1.3: Nutzung je Familie – nur Zahlen, keine Inhalte oder Namen
+  const act = Object.fromEntries((actRows || []).map(a => [a.family_id, a]));
+  const actAge = f => { const t = act[f.id]?.last_at; return t ? (Date.now() - new Date(t)) / 864e5 : 1e9; };
   // Version 1.2: übersichtlich mit Kacheln (Warten / Aktiv / Abgelehnt / Partner) und Suche
   const groupsF = { wartet: f => f.status === 'wartet', aktiv: f => f.status === 'aktiv', aus: f => ['abgelehnt', 'gesperrt', 'unbestaetigt'].includes(f.status) };
   const n = k => list.filter(groupsF[k]).length;
@@ -4744,11 +4747,16 @@ async function renderMaster() {
   const famRow = f => `<div class="card stack" data-fam="${f.id}"><div class="row between"><span><b>${esc(f.name)}</b> <small class="muted">${esc(f.code)}</small><br>
       <small class="muted">${f.partner_name && f.partner_id !== PRIVAT ? '<b>' + esc(f.partner_name) + '</b> · ' : ''}Admin: ${esc(f.admin_name || '–')} · ${esc(f.contact_email || '')} · ${f.members} ${f.members === 1 ? 'Person' : 'Personen'} · seit ${esc(fmtDate(f.created_at))}</small></span>
       <span class="pill ${FST[f.status]?.[1] || ''}">${esc(FST[f.status]?.[0] || f.status)}</span></div>
-      <div class="row">${f.status === 'wartet' ? `<button class="btn small" data-dec="aktiv" data-id="${f.id}">Freigeben</button><button class="btn ghost small" data-dec="abgelehnt" data-id="${f.id}" data-n="${esc(f.name)}">Ablehnen</button>` : ''}
+      ${actLine(f)}<div class="row">${f.status === 'wartet' ? `<button class="btn small" data-dec="aktiv" data-id="${f.id}">Freigeben</button><button class="btn ghost small" data-dec="abgelehnt" data-id="${f.id}" data-n="${esc(f.name)}">Ablehnen</button>` : ''}
         ${f.status === 'aktiv' && !f.mine ? `<button class="btn ghost small" data-dec="gesperrt" data-id="${f.id}" data-n="${esc(f.name)}">Sperren</button>` : ''}
         ${['gesperrt', 'abgelehnt'].includes(f.status) ? `<button class="btn sec small" data-dec="aktiv" data-id="${f.id}">Freischalten</button>` : ''}
         ${['abgelehnt', 'unbestaetigt'].includes(f.status) && !f.mine ? `<button class="btn red small" data-del="${f.id}" data-n="${esc(f.name)}">${IC.trash} Löschen</button>` : ''}
         <button class="btn ghost small" data-mvp="${f.id}">Partner ändern</button></div></div>`;
+  const actLine = f => {
+    const a = act[f.id]; if (!a || f.status !== 'aktiv') return '';
+    const d = actAge(f), cls = d <= 7 ? 'g' : d <= 30 ? 'y' : '';
+    return `<div class="actline"><i class="adot ${cls}"></i><span>Diese Woche genutzt: <b>${a.active7} von ${a.members}</b> ${a.members === 1 ? 'Person' : 'Personen'} · ${a.req30} ${a.req30 === 1 ? 'Aufgabe' : 'Aufgaben'} in 30 Tagen (${a.done30} erledigt) · ${a.last_at ? 'zuletzt ' + esc(ago(a.last_at)) : 'noch keine Aktivität'}</span></div>`;
+  };
   const draw = () => {
     masterView = view;
     app().querySelectorAll('.mtile').forEach(t => t.setAttribute('aria-pressed', t.dataset.view === view));
@@ -4756,7 +4764,10 @@ async function renderMaster() {
     if (view === 'partner') { box.innerHTML = '<div class="card stack" id="mparts"></div>'; return masterPartners($('#mparts'), parts); }
     const term = (masterTerm || '').trim().toLowerCase();
     const rows = list.filter(groupsF[view]).filter(f => !term || [f.name, f.code, f.contact_email, f.admin_name, f.partner_name].some(x => String(x || '').toLowerCase().includes(term)));
+    if (view === 'aktiv') rows.sort((a, b) => actAge(a) - actAge(b));
+    const fa = list.filter(groupsF.aktiv), used = fa.filter(f => actAge(f) <= 7).length, ppl = fa.reduce((s, f) => s + Number(act[f.id]?.active7 || 0), 0);
     box.innerHTML = `<div class="asearch">${IC.search || ''}<input class="in-f" id="msq" type="search" placeholder="Suchen: Name, Familien-ID, E-Mail, Partner" value="${esc(masterTerm || '')}"></div>
+      ${view === 'aktiv' && fa.length && actRows?.length ? `<div class="card actsum"><b>Diese Woche genutzt: ${used} von ${fa.length} ${fa.length === 1 ? 'Familie' : 'Familien'}</b> · ${ppl} ${ppl === 1 ? 'Person' : 'Personen'}<br><small class="muted">Nur Zahlen, keine Inhalte. „Genutzt“ heißt: App geöffnet oder Aufgabe angelegt/erledigt.</small></div>` : ''}
       ${view === 'aus' && rows.some(f => ['abgelehnt', 'unbestaetigt'].includes(f.status)) ? '<p class="muted">Abgelehnte und nie bestätigte Familien kannst du endgültig löschen.</p>' : ''}
       <div class="list">${rows.map(famRow).join('') || `<div class="card empty">${term ? 'Nichts gefunden.' : 'Keine Familien in diesem Bereich.'}</div>`}</div>`;
     const sq = $('#msq');
