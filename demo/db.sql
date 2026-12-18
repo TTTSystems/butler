@@ -5376,6 +5376,340 @@ grant execute on function public.push_prep_f(uuid,uuid[],text,text), public.push
 
 select 'Butler (mehrere Familien) Version 1.1: Datenbank ist bereit' as ergebnis;
 -- =====================================================================
+-- Butler (mehrere Familien) – Update auf Version 1.2
+-- Einmal komplett im SQL-Editor ausführen. Kann gefahrlos mehrfach laufen.
+-- =====================================================================
+
+-- ---------- 1) "Mir geht es gut": Helfer bekommen eine kurze Info ----------
+create or replace function public.checkin() returns void
+language plpgsql security definer set search_path = public as $$
+declare today date := (now() at time zone 'Europe/Berlin')::date; who text;
+begin
+  if public.my_role() is null then raise exception 'Nicht angemeldet'; end if;
+  insert into public.checkins(profile_id, day) values (public.me(), today) on conflict do nothing;
+  if not found then return; end if;            -- heute schon gemeldet: keine zweite Nachricht
+  who := public.display_name(public.me());
+  -- Version 1.2: alle Helfer und Admins (Push); war schon Alarm geschlagen, ist das gleichzeitig die Entwarnung
+  perform public.notify(null, '💚 ' || who || ' geht es gut',
+    who || ' hat sich heute um ' || to_char(now() at time zone 'Europe/Berlin', 'HH24:MI') || ' Uhr gemeldet.', './', false, public.me());
+end $$;
+
+-- Für die Zeile oben bei den Helfern: Senioren mit eingeschaltetem Check-in und ihr Stand heute
+create or replace function public.checkins_today()
+returns table(profile_id uuid, done_at timestamptz, until text)
+language plpgsql stable security definer set search_path = public as $$
+declare t public.tiles; today date := (now() at time zone 'Europe/Berlin')::date; f uuid := public.my_family();
+begin
+  if f is null or public.my_role() is null then return; end if;
+  select * into t from public.tiles where family_id = f and key = 'checkin';
+  if t.key is null or not t.active then return; end if;
+  return query
+    select p.id, c.at, coalesce(t.fields ->> 'until', '10:00')
+      from public.profiles p left join public.checkins c on c.profile_id = p.id and c.day = today
+     where p.family_id = f and p.role = 'eltern' and p.active and not (p.id = any(t.hidden_for))
+     order by p.display_name;
+end $$;
+-- Helfer dürfen sehen, ob sich Oma/Opa heute gemeldet haben (für die Zeile und die Live-Aktualisierung)
+drop policy if exists "lesen" on public.checkins;
+create policy "lesen" on public.checkins for select to authenticated using (public.my_role() is not null);
+
+-- ---------- 3) Schalter "Punkte nur für Enkelkinder" entfällt: alle Helfer bekommen Punkte ----------
+-- (Was jemand sieht, regeln die Schalter pro Person unter Benutzer. Ausgeblendetes zählt im Hintergrund weiter.)
+update public.settings set value = 'false'::jsonb where key = 'points_only_grandkids';
+
+-- ---------- 4/5) Aussehen: Hintergrund hell/dunkel, Logo für den dunklen Modus, Name nicht doppelt ----------
+create or replace function public.design_clean(j jsonb) returns jsonb
+language plpgsql immutable as $$
+declare r jsonb := '{}'::jsonb; k text; v text;
+begin
+  if j is null or jsonb_typeof(j) <> 'object' then return r; end if;
+  foreach k in array array['app_name','start_text'] loop
+    v := trim(coalesce(j ->> k, ''));
+    if v <> '' then r := r || jsonb_build_object(k, left(v, case when k = 'app_name' then 30 else 80 end)); end if;
+  end loop;
+  foreach k in array array['brand','accent','bg','bg_dark'] loop
+    v := coalesce(j ->> k, '');
+    if v ~ '^#[0-9A-Fa-f]{6}$' then r := r || jsonb_build_object(k, lower(v)); end if;
+  end loop;
+  if j ->> 'font' in ('standard','rund') then r := r || jsonb_build_object('font', j ->> 'font'); end if;
+  if j ->> 'shape' in ('rund','eckig') then r := r || jsonb_build_object('shape', j ->> 'shape'); end if;
+  if (j ->> 'logo_name') = 'true' then r := r || '{"logo_name": true}'::jsonb; end if;
+  foreach k in array array['logo','logo_dark','figure','start_img'] loop
+    v := coalesce(j ->> k, '');
+    if v <> '' then
+      if v !~ '^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$' then raise exception 'Bilder bitte als PNG, JPG oder WebP'; end if;
+      if length(v) > 600000 then raise exception 'Ein Bild ist zu groß (höchstens etwa 400 KB)'; end if;
+      r := r || jsonb_build_object(k, v);
+    end if;
+  end loop;
+  return r;
+end $$;
+-- Beispiel-Partner Lindenhof: Logo enthält den Namen
+update public.partners set design = design || '{"logo_name": true}'::jsonb where slug = 'genossenschaft' and design ? 'logo';
+
+-- ---------- 7) Partner ohne eigenen Ordner: gemeinsame Adresse …/butler/?p=kurzname ----------
+-- "channel" = Kurzname des Partners (außer Privat), "folder" = hat (noch) einen eigenen Ordner wie /genossenschaft/
+create or replace function public.family_info() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', f.id, 'code', f.code, 'name', f.name, 'design', public.family_design(f.id),
+                            'channel', case when pt.slug <> 'privat' then pt.slug end, 'folder', pt.folder, 'partner', pt.name)
+    from public.families f join public.partners pt on pt.id = f.partner_id where f.id = public.my_family()
+$$;
+create or replace function public.mail_brand() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare f public.families; pt public.partners; d jsonb;
+begin
+  if new.data ? 'fid' then select * into f from public.families where id = (new.data ->> 'fid')::uuid;
+  elsif new.data ? 'code' then select * into f from public.families where code = new.data ->> 'code';
+  end if;
+  if new.data ? 'pid' then select * into pt from public.partners where id = (new.data ->> 'pid')::uuid;
+  elsif f.id is not null then select * into pt from public.partners where id = f.partner_id;
+  end if;
+  if pt.id is null then return new; end if;
+  d := coalesce(pt.design, '{}'::jsonb) || coalesce(f.design, '{}'::jsonb);
+  new.data := new.data || jsonb_build_object('app', coalesce(d ->> 'app_name', 'Butler'), 'color', coalesce(d ->> 'brand', '#0b3b6f'),
+                                             'base', case when pt.slug <> 'privat' then pt.slug end, 'folder', pt.folder);
+  return new;
+end $$;
+
+-- Kurznamen, die nicht gehen (Ordner der App)
+create or replace function public.master_partner_save(p_id uuid, p_slug text, p_name text, p_folder boolean default null) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare r uuid; s text := lower(trim(coalesce(p_slug, '')));
+begin
+  if not public.am_master() then raise exception 'Nur für den Master-Admin'; end if;
+  if length(trim(coalesce(p_name, ''))) < 2 then raise exception 'Bitte einen Namen eingeben.'; end if;
+  if s !~ '^[a-z0-9-]{2,30}$' then raise exception 'Kurzname: nur Kleinbuchstaben, Zahlen und Strich, 2 bis 30 Zeichen'; end if;
+  if s in ('privat','demo','vendor','img','master','partner','app','butler') and (p_id is null or s <> (select slug from public.partners where id = p_id)) then
+    raise exception 'Dieser Kurzname ist reserviert.';
+  end if;
+  if p_id is null then
+    insert into public.partners(slug, name) values (s, trim(p_name)) returning id into r;
+  else
+    -- Kurzname eines Partners mit eigenem Ordner bleibt (sonst stimmen die Links nicht mehr)
+    update public.partners set slug = case when slug = 'privat' or folder then slug else s end, name = trim(p_name)
+     where id = p_id returning id into r;
+  end if;
+  return r;
+exception when unique_violation then raise exception 'Diesen Kurznamen gibt es schon.';
+end $$;
+
+-- ---------- 6) Partner-Admin per E-Mail einladen (ohne eigenes Konto und ohne eigene Familie) ----------
+create table if not exists public.partner_invites (
+  token text primary key,
+  partner_id uuid not null references public.partners(id) on delete cascade,
+  email text not null,
+  name text not null default '',
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default now() + interval '7 days',
+  used_at timestamptz,
+  created_by uuid references auth.users(id) on delete set null
+);
+alter table public.partner_invites enable row level security;
+revoke all on public.partner_invites from public, anon, authenticated;
+do $$ begin execute 'revoke all on public.partner_invites from butler_fn'; exception when others then null; end $$;
+
+create or replace function public.master_partner_invite(p_partner uuid, p_email text, p_name text default '') returns text
+language plpgsql security definer set search_path = public as $$
+declare mail text := lower(trim(coalesce(p_email, ''))); u uuid; pt public.partners; tok text;
+begin
+  if not public.am_master() then raise exception 'Nur für den Master-Admin'; end if;
+  select * into pt from public.partners where id = p_partner;
+  if pt.id is null or pt.slug = 'privat' then raise exception 'Partner nicht gefunden'; end if;
+  if not public.valid_email(mail) then raise exception 'Bitte eine gültige E-Mail-Adresse eingeben.'; end if;
+  select id into u from auth.users where lower(email) = mail;
+  if u is not null then
+    -- Konto gibt es schon: sofort Partner-Admin, kurze Info-Mail
+    insert into public.partner_admins(partner_id, user_id) values (pt.id, u) on conflict do nothing;
+    insert into public.mail_outbox(kind, to_email, data)
+    values ('partner_zugang', mail, jsonb_build_object('partner', pt.name, 'name', trim(coalesce(p_name, '')), 'pid', pt.id));
+    return 'hinzugefuegt';
+  end if;
+  update public.partner_invites set expires_at = now() where partner_id = pt.id and lower(email) = mail and used_at is null;
+  tok := public.new_token();
+  insert into public.partner_invites(token, partner_id, email, name, created_by) values (tok, pt.id, mail, trim(coalesce(p_name, '')), public.uid());
+  insert into public.mail_outbox(kind, to_email, data)
+  values ('partner_einladung', mail, jsonb_build_object('partner', pt.name, 'name', trim(coalesce(p_name, '')), 'token', tok, 'pid', pt.id));
+  return 'eingeladen';
+end $$;
+
+create or replace function public.master_partner_invite_revoke(p_partner uuid, p_email text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.am_master() then raise exception 'Nur für den Master-Admin'; end if;
+  update public.partner_invites set expires_at = now() where partner_id = p_partner and lower(email) = lower(trim(p_email)) and used_at is null;
+end $$;
+
+-- Öffentlich: Einladung ansehen und annehmen (Passwort festlegen)
+create or replace function public.partner_invite_info(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare i public.partner_invites; pt public.partners;
+begin
+  select * into i from public.partner_invites where token = p_token;
+  if i.token is null or i.used_at is not null or i.expires_at < now() then
+    raise exception 'Diese Einladung ist abgelaufen oder wurde schon benutzt. Bitte um eine neue Einladung.';
+  end if;
+  select * into pt from public.partners where id = i.partner_id;
+  return jsonb_build_object('partner', pt.name, 'slug', pt.slug, 'email', i.email, 'name', i.name, 'design', pt.design,
+                            'has_account', exists (select 1 from auth.users where lower(email) = lower(i.email)));
+end $$;
+
+create or replace function public.partner_invite_accept(p_token text, p_password text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare i public.partner_invites; u uuid;
+begin
+  select * into i from public.partner_invites where token = p_token for update;
+  if i.token is null or i.used_at is not null or i.expires_at < now() then
+    raise exception 'Diese Einladung ist abgelaufen oder wurde schon benutzt. Bitte um eine neue Einladung.';
+  end if;
+  select id into u from auth.users where lower(email) = lower(i.email);
+  if u is null then
+    if length(coalesce(p_password, '')) < 10 then raise exception 'Das Passwort braucht mindestens 10 Zeichen.'; end if;
+    u := public.create_account(i.email, p_password);
+  elsif not public.pw_matches(u, p_password) then
+    raise exception 'Für diese E-Mail gibt es schon ein Butler-Konto. Bitte dessen Passwort eingeben.';
+  end if;
+  insert into public.partner_admins(partner_id, user_id) values (i.partner_id, u) on conflict do nothing;
+  update public.partner_invites set used_at = now() where token = i.token;
+  return jsonb_build_object('email', i.email);
+end $$;
+
+-- Partner-Liste für den Master: mit offenen Einladungen
+drop function if exists public.master_partners();
+create or replace function public.master_partners()
+returns table(id uuid, slug text, name text, status text, folder boolean, families bigint, waiting bigint, admins text[], invited text[], design jsonb)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.am_master() then raise exception 'Nur für den Master-Admin'; end if;
+  return query
+    select pt.id, pt.slug, pt.name, pt.status, pt.folder,
+           (select count(*) from public.families f where f.partner_id = pt.id and f.status <> 'vorlage'),
+           (select count(*) from public.families f where f.partner_id = pt.id and f.status = 'wartet'),
+           coalesce((select array_agg(au.email::text order by au.email) from public.partner_admins pa join auth.users au on au.id = pa.user_id
+                      where pa.partner_id = pt.id), '{}'),
+           coalesce((select array_agg(distinct pi.email order by pi.email) from public.partner_invites pi
+                      where pi.partner_id = pt.id and pi.used_at is null and pi.expires_at > now()), '{}'),
+           pt.design
+      from public.partners pt order by pt.slug = 'privat' desc, pt.name;
+end $$;
+
+-- ---------- 6) Abgelehnte (oder nie bestätigte) Familien endgültig löschen – Master oder zuständiger Partner ----------
+create or replace function public.family_delete(p_family uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare f public.families; u uuid;
+begin
+  select * into f from public.families where id = p_family for update;
+  if f.id is null or f.status = 'vorlage' then raise exception 'Familie nicht gefunden'; end if;
+  if not public.am_partner_of(f.partner_id) then raise exception 'Kein Zugriff auf diese Familie'; end if;
+  if f.status not in ('abgelehnt','unbestaetigt') then raise exception 'Löschen geht nur bei abgelehnten oder nie bestätigten Familien.'; end if;
+  if exists (select 1 from public.profiles p where p.family_id = f.id and p.user_id = public.uid()) then
+    raise exception 'Die eigene Familie kann hier nicht gelöscht werden.';
+  end if;
+  perform set_config('butler.family', f.id::text, true);
+  delete from public.families where id = f.id;
+  -- Konten, die jetzt zu keiner Familie mehr gehören (und nicht Master oder Partner-Admin sind), gleich mit löschen
+  for u in select distinct x from unnest(array[f.created_by]) x where x is not null loop
+    delete from auth.users au where au.id = u
+       and not exists (select 1 from public.profiles p where p.user_id = au.id)
+       and not exists (select 1 from public.masters m where m.user_id = au.id)
+       and not exists (select 1 from public.partner_admins pa where pa.user_id = au.id);
+  end loop;
+end $$;
+
+-- Aufräumen nachts: Partner-Admins nie mitlöschen
+create or replace function public.tenant_cleanup() returns void
+language plpgsql security definer set search_path = public as $$
+declare f public.families;
+begin
+  delete from public.login_fails where last_at < now() - interval '1 day';
+  delete from public.reset_tokens where expires_at < now() - interval '1 day';
+  delete from public.mail_outbox where created_at < now() - interval '30 days';
+  delete from public.member_invites where used_at is null and expires_at < now() - interval '60 days';
+  delete from public.partner_invites where expires_at < now() - interval '60 days';
+  for f in select * from public.families where status = 'unbestaetigt' and confirm_until < now() - interval '1 day' loop
+    delete from public.families where id = f.id;
+    delete from auth.users au where au.id = f.created_by
+       and not exists (select 1 from public.profiles p where p.user_id = au.id)
+       and not exists (select 1 from public.masters m where m.user_id = au.id)
+       and not exists (select 1 from public.partner_admins pa where pa.user_id = au.id);
+  end loop;
+end $$;
+
+-- ---------- 8) Einwilligung Gesundheitsangaben nur bei Oma/Opa ----------
+create or replace function public.consent_pending() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare f public.families; pt public.partners; docs jsonb := '[]'::jsonb; health boolean := false;
+begin
+  select * into f from public.families where id = public.my_family();
+  if f.id is null then return jsonb_build_object('docs', docs, 'health', false); end if;
+  select * into pt from public.partners where id = f.partner_id;
+  if pt.legal_active then
+    select coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'kind', d.kind, 'version', d.version, 'date', d.created_at, 'body', d.body,
+                                                 'again', exists (select 1 from public.legal_consents c join public.legal_docs o on o.id = c.doc_id
+                                                                   where c.user_id = public.uid() and o.partner_id = d.partner_id and o.kind = d.kind))
+                              order by d.kind), '[]'::jsonb)
+      into docs
+      from (select distinct on (kind) * from public.legal_docs where partner_id = pt.id order by kind, version desc) d
+     where not exists (select 1 from public.legal_consents c where c.user_id = public.uid() and c.doc_id = d.id);
+  end if;
+  health := pt.health_consent and public.my_role() = 'eltern'
+            and not exists (select 1 from public.health_consents where profile_id = public.me());
+  return jsonb_build_object('docs', docs, 'health', health);
+end $$;
+
+create or replace function public.consent_mine() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'legal', pt.legal_active, 'health_asked', pt.health_consent and public.my_role() = 'eltern',
+    'docs', (select coalesce(jsonb_agg(jsonb_build_object('kind', d.kind, 'version', d.version, 'date', d.created_at, 'body', d.body,
+               'accepted', (select c.accepted_at from public.legal_consents c where c.user_id = public.uid() and c.doc_id = d.id)) order by d.kind), '[]'::jsonb)
+             from (select distinct on (kind) * from public.legal_docs where partner_id = pt.id order by kind, version desc) d where pt.legal_active),
+    'health', (select jsonb_build_object('given', h.given, 'at', h.decided_at) from public.health_consents h
+                where h.profile_id = public.me() and public.my_role() = 'eltern'))
+    from public.families f join public.partners pt on pt.id = f.partner_id where f.id = public.my_family()
+$$;
+
+create or replace function public.consent_accept(p_docs bigint[], p_health boolean default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare f public.families;
+begin
+  select * into f from public.families where id = public.my_family();
+  if f.id is null or public.me() is null then raise exception 'Bitte anmelden'; end if;
+  insert into public.legal_consents(user_id, doc_id, family_id)
+    select public.uid(), d.id, f.id from public.legal_docs d where d.id = any(coalesce(p_docs, '{}')) and d.partner_id = f.partner_id
+  on conflict do nothing;
+  if p_health is not null and public.my_role() = 'eltern' then
+    insert into public.health_consents(profile_id, family_id, given) values (public.me(), f.id, p_health)
+    on conflict (profile_id) do update set given = excluded.given, decided_at = now();
+  end if;
+end $$;
+
+-- ---------- Rechte für Version 1.2 ----------
+do $$
+declare f text;
+begin
+  foreach f in array array['public.checkins_today()','public.design_clean(jsonb)','public.family_info()','public.mail_brand()',
+    'public.master_partner_save(uuid,text,text,boolean)','public.master_partner_invite(uuid,text,text)','public.master_partner_invite_revoke(uuid,text)',
+    'public.partner_invite_info(text)','public.partner_invite_accept(text,text)','public.master_partners()','public.family_delete(uuid)',
+    'public.tenant_cleanup()','public.consent_pending()','public.consent_mine()','public.consent_accept(bigint[],boolean)'] loop
+    execute format('alter function %s owner to postgres', f);
+    execute format('revoke execute on function %s from public, anon', f);
+  end loop;
+end $$;
+grant execute on function public.checkins_today(), public.master_partner_save(uuid,text,text,boolean), public.master_partner_invite(uuid,text,text),
+  public.master_partner_invite_revoke(uuid,text), public.master_partners(), public.family_delete(uuid), public.family_info(),
+  public.consent_pending(), public.consent_mine(), public.consent_accept(bigint[],boolean), public.design_clean(jsonb) to authenticated;
+grant execute on function public.partner_invite_info(text), public.partner_invite_accept(text,text) to anon, authenticated;
+revoke execute on function public.tenant_cleanup(), public.mail_brand() from authenticated;
+-- alte Fassung mit Pflicht-Parameter p_folder gibt es nicht mehr doppelt
+do $$ begin
+  if to_regprocedure('public.master_partner_save(uuid,text,text,boolean)') is null then raise exception 'master_partner_save fehlt'; end if;
+end $$;
+-- Version der Datenbank
+insert into public.sys(key, value) values ('db_version', '"1.2"') on conflict (key) do update set value = excluded.value;
+
+select 'Butler (mehrere Familien) Version 1.2: Datenbank ist bereit' as ergebnis;
+-- =====================================================================
 -- Butler-Demo: Beispielfamilie (erfunden). Läuft nur im Browser.
 -- Oma Agnes, Opa Georg, Enkel Paul, Kind Thomas, Partnerin Ina
 -- =====================================================================
