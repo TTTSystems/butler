@@ -5710,6 +5710,40 @@ insert into public.sys(key, value) values ('db_version', '"1.2"') on conflict (k
 
 select 'Butler (mehrere Familien) Version 1.2: Datenbank ist bereit' as ergebnis;
 -- =====================================================================
+-- Butler (mehrere Familien) – Update auf Version 1.3
+-- Nutzung je Familie für den Master-Admin (nur Zahlen, keine Inhalte/Namen)
+-- Einmal komplett im SQL-Editor ausführen. Kann gefahrlos mehrfach laufen.
+-- =====================================================================
+
+-- Je Familie: Personen, davon in 7 / 30 Tagen aktiv (App geöffnet), Aufgaben der letzten 30 Tage
+-- (angelegt / erledigt) und Zeitpunkt der letzten Aktivität. Keine Titel, keine Namen, keine Inhalte.
+create or replace function public.master_activity()
+returns table(family_id uuid, members bigint, active7 bigint, active30 bigint, req30 bigint, done30 bigint, last_at timestamptz)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.am_master() then raise exception 'Nur für den Master-Admin'; end if;
+  return query
+    select f.id,
+           (select count(*) from public.profiles p where p.family_id = f.id),
+           (select count(distinct d.profile_id) from public.app_devices d where d.family_id = f.id and d.seen_at > now() - interval '7 days'),
+           (select count(distinct d.profile_id) from public.app_devices d where d.family_id = f.id and d.seen_at > now() - interval '30 days'),
+           (select count(*) from public.requests r where r.family_id = f.id and r.created_at > now() - interval '30 days'),
+           (select count(*) from public.requests r where r.family_id = f.id and r.done_at > now() - interval '30 days'),
+           greatest((select max(d.seen_at) from public.app_devices d where d.family_id = f.id),
+                    (select max(r.created_at) from public.requests r where r.family_id = f.id),
+                    (select max(r.done_at) from public.requests r where r.family_id = f.id))
+      from public.families f
+     where f.status <> 'vorlage';
+end $$;
+
+alter function public.master_activity() owner to postgres;
+revoke all on function public.master_activity() from public, anon;
+grant execute on function public.master_activity() to authenticated;
+
+insert into public.sys(key, value) values ('db_version', '"1.3"') on conflict (key) do update set value = excluded.value;
+
+select 'Butler (mehrere Familien) Version 1.3: Datenbank ist bereit' as ergebnis;
+-- =====================================================================
 -- Butler-Demo: Beispielfamilie (erfunden). Läuft nur im Browser.
 -- Oma Agnes, Opa Georg, Enkel Paul, Kind Thomas, Partnerin Ina
 -- =====================================================================
